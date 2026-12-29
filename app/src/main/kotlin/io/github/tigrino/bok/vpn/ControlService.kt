@@ -6,7 +6,6 @@ import android.os.IBinder
 
 class ControlService : Service() {
     private val binder = object : IControl.Stub() {
-        override fun check(config: String, keys: String, pki: String?) = Node.core.check(config, keys, pki)
         override fun status() = Node.core.status()
         override fun lastError() = Node.lastError
         override fun currentId() = Node.currentId

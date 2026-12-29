@@ -1,6 +1,7 @@
 package io.github.tigrino.bok.data
 
 import android.content.Context
+import android.provider.Settings
 import android.util.AtomicFile
 import java.io.File
 import java.io.IOException
@@ -11,9 +12,9 @@ import org.json.JSONObject
 /**
  * The network that is supposed to be connected. It is deleted by everything that ends a
  * connection on purpose or with an error, so if it still exists after the process of the VPN
- * has gone, that process has crashed.
+ * has gone, that process has crashed. It is valid until the device restarts.
  */
-class Wish(context: Context) {
+class Wish(private val context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "wish"))
 
     val id: String? get() = read()?.optString("id")?.takeIf { it.isNotEmpty() }
@@ -39,7 +40,7 @@ class Wish(context: Context) {
     }
 
     private fun read(): JSONObject? = try {
-        JSONObject(file.readFully().decodeToString())
+        JSONObject(file.readFully().decodeToString()).takeIf { it.optInt("boot", -1) == boot() }
     } catch (e: IOException) {
         null
     } catch (e: JSONException) {
@@ -47,27 +48,21 @@ class Wish(context: Context) {
     }
 
     private fun write(id: String, times: List<Long>) {
-        val data = JSONObject().put("id", id).put("crashes", JSONArray(times)).toString().encodeToByteArray()
-        val out = file.startWrite()
-        try {
-            out.write(data)
-            file.finishWrite(out)
-        } catch (e: IOException) {
-            file.failWrite(out)
-        }
+        val data = JSONObject().put("id", id).put("boot", boot()).put("crashes", JSONArray(times))
+        file.replace(data.toString().encodeToByteArray())
     }
+
+    private fun boot() = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     private fun JSONObject?.times(): List<Long> {
         val list = this?.optJSONArray("crashes") ?: return emptyList()
-        return (0 until list.length()).map { list.getLong(it) }.takeLast(MAX_RESTARTS)
+        return (0 until list.length()).map { list.getLong(it) }.takeLast(DELAYS_MS.size)
     }
 }
 
-private const val MAX_RESTARTS = 5
 private const val PERIOD_MS = 10 * 60_000L
+private val DELAYS_MS = listOf(0L, 1_000L, 5_000L, 30_000L, 60_000L)
 
 /** Waits longer after every crash and gives up after five within ten minutes. */
-fun restartDelay(crashes: List<Long>, now: Long): Long? {
-    val recent = crashes.count { now - it in 0 until PERIOD_MS }
-    return if (recent >= MAX_RESTARTS) null else (1L shl (2 * recent)) * 250 - 250
-}
+fun restartDelay(crashes: List<Long>, now: Long): Long? =
+    DELAYS_MS.getOrNull(crashes.count { now - it in 0 until PERIOD_MS })

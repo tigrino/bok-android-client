@@ -9,12 +9,17 @@
     <string name="clear">Clear</string>
     <string name="disconnect">Disconnect</string>
     <string name="channel_connection">Connection</string>
+    <string name="channel_problems">Problems</string>
 
     <string name="networks_empty">No networks yet</string>
     <string name="networks_empty_hint">Import the configuration that the administrator of your network gave you.</string>
-    <plurals name="networks_unreadable">
+    <plurals name="networks_lost">
         <item quantity="one">%1$d stored network cannot be read any more. Import it again.</item>
         <item quantity="other">%1$d stored networks cannot be read any more. Import them again.</item>
+    </plurals>
+    <plurals name="networks_unavailable">
+        <item quantity="one">%1$d stored network cannot be read at the moment. Try again later.</item>
+        <item quantity="other">%1$d stored networks cannot be read at the moment. Try again later.</item>
     </plurals>
     <string name="add_network">Import network</string>
     <string name="log">Log</string>
@@ -22,14 +27,21 @@
     <string name="off">Off</string>
     <string name="connecting">Connecting</string>
     <string name="connected">Connected</string>
-    <string name="health_no_network">This device has no internet connection</string>
+    <string name="reconnecting">Reconnecting</string>
+    <string name="health_no_network">This device has no network connection</string>
     <string name="health_clock">Packets are refused because of their time. Switch on automatic date and time.</string>
-    <string name="health_no_lighthouse">No lighthouse answers. It may be down, or this internet connection blocks the VPN.</string>
+    <string name="health_no_lighthouse">No lighthouse answers. It may be down, this network may block the VPN, or the clock of this device may be wrong.</string>
+    <string name="certificate_soon">The certificate expires on %1$s. Ask your administrator for a new one.</string>
+    <string name="certificate_expired">The certificate has expired on %1$s. Ask your administrator for a new one.</string>
 
-    <string name="crashed">The VPN has stopped because of repeated errors. Tap to open Bok.</string>
-    <string name="error_not_confirmed">Android has not confirmed Bok as VPN app</string>
+    <string name="ended">The VPN has ended: %1$s</string>
+    <string name="crashed">It has crashed repeatedly</string>
+    <string name="error_taken_over">Another VPN app is active. Switch the network on again to use Bok.</string>
+    <string name="error_not_restarted">It could not be started again after the update of the app</string>
+    <string name="error_stopped">The node has stopped</string>
     <string name="error_no_network_selected">No network has been connected before</string>
-    <string name="error_unreadable">The stored network cannot be read. Import it again.</string>
+    <string name="error_lost">The stored network cannot be read any more. Import it again.</string>
+    <string name="error_unavailable">The stored network cannot be read at the moment. Try again later.</string>
     <string name="error_internal">Internal error</string>
 
     <string name="import_title">Import network</string>
@@ -37,6 +49,8 @@
     <string name="field_config">Configuration (YAML)</string>
     <string name="field_keys">Network key</string>
     <string name="field_pki_hint">Only needed if the configuration does not contain them:</string>
+    <string name="files_hint">Files are safer than copying, because other apps may see the clipboard.</string>
+    <string name="input_too_large">The input is too large. 64 KiB are allowed for all fields together.</string>
     <string name="field_ca">CA certificate</string>
     <string name="field_cert">Certificate of this device</string>
     <string name="field_key">Private key of this device</string>
@@ -47,6 +61,13 @@
     <string name="checking">Checking</string>
     <string name="check_ok">Everything fits together</string>
     <string name="check_summary">Device %1$s, address %2$s, certificate valid until %3$s</string>
+    <string name="check_crashed">The check has ended unexpectedly. This configuration cannot be used.</string>
+    <string name="check_routes">Goes through this network: %1$s</string>
+    <string name="all_traffic">All internet traffic of this device goes through this network</string>
+    <string name="all_traffic_hint">If the VPN ends, traffic uses the normal connection again. To prevent this, switch on \"Block connections without VPN\" in Android\'s VPN settings.</string>
+    <string name="all_names">All name lookups go to %1$s</string>
+    <string name="own_dns">All name lookups go through this network</string>
+    <string name="names_outside">This network sets no DNS servers. Names are looked up outside the VPN.</string>
 
     <string name="code_config">The configuration cannot be used</string>
     <string name="code_keys">The network key cannot be used</string>
@@ -69,5 +90,7 @@
     <string name="delete_question">Delete this network?</string>
     <string name="delete_hint">Its private key exists only on this device and will be lost.</string>
     <string name="log_empty">The log is empty</string>
+    <string name="log_share_question">Share the log?</string>
+    <string name="log_share_hint">It contains addresses of your network, among them those of lighthouses, but no keys.</string>
     <string name="version">Library: %1$s</string>
 </resources>

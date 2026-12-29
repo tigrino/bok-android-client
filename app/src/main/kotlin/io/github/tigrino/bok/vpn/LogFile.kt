@@ -11,11 +11,8 @@ import java.time.temporal.ChronoUnit
 class LogFile(context: Context) {
     private val file = File(context.noBackupFilesDir, "bok.log")
 
-    /** Opened for appending, so that two writers do not overwrite each other. */
-    fun open(): FileOutputStream {
-        if (file.length() > MAX_BYTES) file.delete()
-        return FileOutputStream(file, true)
-    }
+    /** Opened for appending, so that several writers do not overwrite each other. */
+    fun open() = FileOutputStream(file, true)
 
     fun add(message: String) = open().use {
         it.write("${Instant.now().truncatedTo(ChronoUnit.SECONDS)} app: $message\n".encodeToByteArray())
@@ -25,16 +22,26 @@ class LogFile(context: Context) {
         if (!file.exists()) return ""
         return RandomAccessFile(file, "r").use { f ->
             f.seek((f.length() - TAIL_BYTES).coerceAtLeast(0))
-            ByteArray((f.length() - f.filePointer).toInt()).also(f::readFully).decodeToString()
+            val data = ByteArray(TAIL_BYTES)
+            var length = 0
+            while (length < data.size) {
+                val n = f.read(data, length, data.size - length)
+                if (n < 0) break
+                length += n
+            }
+            data.decodeToString(0, length)
         }
     }
 
-    fun clear() {
-        file.delete()
+    /** Cuts the file instead of deleting it, because the library keeps it open. */
+    fun clear() = FileOutputStream(file).close()
+
+    fun limit() {
+        if (file.length() > MAX_BYTES) clear()
     }
 
     private companion object {
         const val MAX_BYTES = 1L shl 20
-        const val TAIL_BYTES = 64L shl 10
+        const val TAIL_BYTES = 64 shl 10
     }
 }

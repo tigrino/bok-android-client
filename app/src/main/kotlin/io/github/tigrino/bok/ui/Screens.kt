@@ -51,7 +51,10 @@ import androidx.compose.ui.unit.dp
 import io.github.tigrino.bok.R
 import io.github.tigrino.bok.core.Health
 import io.github.tigrino.bok.core.Peer
-import io.github.tigrino.bok.data.Network
+import io.github.tigrino.bok.core.Expiry
+import io.github.tigrino.bok.core.expiry
+import io.github.tigrino.bok.data.Summary
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -98,22 +101,30 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, open: (String) -
             if (connection.error != null) item {
                 Text(connection.error, color = MaterialTheme.colorScheme.error)
             }
-            if (model.unreadable > 0) item {
-                Text(pluralStringResource(R.plurals.networks_unreadable, model.unreadable, model.unreadable), color = MaterialTheme.colorScheme.error)
+            val listing = model.listing
+            if (listing.lost > 0) item {
+                Text(pluralStringResource(R.plurals.networks_lost, listing.lost, listing.lost), color = MaterialTheme.colorScheme.error)
             }
-            if (model.networks.isEmpty()) item {
+            if (listing.unavailable > 0) item {
+                Text(
+                    pluralStringResource(R.plurals.networks_unavailable, listing.unavailable, listing.unavailable),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (listing.networks.isEmpty()) item {
                 Column(Modifier.padding(vertical = 24.dp), Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.networks_empty), style = MaterialTheme.typography.headlineSmall)
                     Text(stringResource(R.string.networks_empty_hint))
                 }
             }
-            items(model.networks, key = { it.id }) { network ->
+            items(listing.networks, key = { it.id }) { network ->
                 val current = connection.id == network.id
                 Card(Modifier.fillMaxWidth().clickable { open("network:" + network.id) }) {
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(network.name, style = MaterialTheme.typography.titleMedium)
                             Text(healthText(if (current) connection.health else Health.OFF))
+                            CertificateHint(network)
                         }
                         Switch(current, { on -> if (on) connect(network.id) else model.disconnect() })
                     }
@@ -125,7 +136,7 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, open: (String) -
 }
 
 @Composable
-fun NetworkScreen(model: MainViewModel, network: Network, connect: (String) -> Unit, openApps: () -> Unit, back: () -> Unit) {
+fun NetworkScreen(model: MainViewModel, network: Summary, connect: (String) -> Unit, openApps: () -> Unit, back: () -> Unit) {
     val context = LocalContext.current
     val connection = model.connection
     val current = connection.id == network.id
@@ -139,6 +150,15 @@ fun NetworkScreen(model: MainViewModel, network: Network, connect: (String) -> U
                         Switch(current, { on -> if (on) connect(network.id) else model.disconnect() })
                     },
                 )
+                Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+                    CertificateHint(network)
+                    if (network.allTraffic) {
+                        Text(stringResource(R.string.all_traffic))
+                        Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
+                        if (!network.ownDns) Text(stringResource(R.string.names_outside))
+                    }
+                    if (network.ownDns) Text(stringResource(R.string.own_dns))
+                }
             }
             if (current) {
                 item { Heading(stringResource(R.string.devices)) }
@@ -176,10 +196,20 @@ fun NetworkScreen(model: MainViewModel, network: Network, connect: (String) -> U
         title = { Text(stringResource(R.string.delete_question)) },
         text = { Text(stringResource(R.string.delete_hint)) },
         confirmButton = {
-            TextButton({ deleting = false; model.delete(network.id); back() }) { Text(stringResource(R.string.delete)) }
+            TextButton({ deleting = false; model.delete(network); back() }) { Text(stringResource(R.string.delete)) }
         },
         dismissButton = { TextButton({ deleting = false }) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+@Composable
+private fun CertificateHint(network: Summary) {
+    val text = when (expiry(network.notAfter, Instant.now())) {
+        Expiry.SOON -> R.string.certificate_soon
+        Expiry.EXPIRED -> R.string.certificate_expired
+        else -> return
+    }
+    Text(stringResource(text, network.notAfter.take(10)), color = MaterialTheme.colorScheme.error)
 }
 
 @Composable
@@ -204,7 +234,7 @@ private fun PeerItem(peer: Peer) {
 }
 
 @Composable
-fun AppsScreen(network: Network, change: (Set<String>) -> Unit, back: () -> Unit) {
+fun AppsScreen(network: Summary, change: (Set<String>) -> Unit, back: () -> Unit) {
     val packages = LocalContext.current.packageManager
     val own = LocalContext.current.packageName
     val apps by produceState(emptyList<Pair<String, String>>()) {
@@ -235,17 +265,22 @@ fun LogScreen(model: MainViewModel, back: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
+    var sharing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             text = model.readLog()
             delay(2000)
         }
     }
-    Page(stringResource(R.string.log), back, actions = {
-        TextButton({
+    if (sharing) ShareQuestion { yes ->
+        sharing = false
+        if (yes) {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
             context.startActivity(Intent.createChooser(send, null))
-        }, enabled = text.isNotEmpty()) { Text(stringResource(R.string.share)) }
+        }
+    }
+    Page(stringResource(R.string.log), back, actions = {
+        TextButton({ sharing = true }, enabled = text.isNotEmpty()) { Text(stringResource(R.string.share)) }
         TextButton({ scope.launch { model.clearLog(); text = "" } }) { Text(stringResource(R.string.clear)) }
     }) { inner ->
         Column(Modifier.fillMaxSize().padding(inner).padding(16.dp).verticalScroll(rememberScrollState())) {
@@ -259,6 +294,15 @@ fun LogScreen(model: MainViewModel, back: () -> Unit) {
         }
     }
 }
+
+@Composable
+private fun ShareQuestion(answer: (Boolean) -> Unit) = AlertDialog(
+    onDismissRequest = { answer(false) },
+    title = { Text(stringResource(R.string.log_share_question)) },
+    text = { Text(stringResource(R.string.log_share_hint)) },
+    confirmButton = { TextButton({ answer(true) }) { Text(stringResource(R.string.share)) } },
+    dismissButton = { TextButton({ answer(false) }) { Text(stringResource(R.string.cancel)) } },
+)
 
 /** Keeps a screen with secrets out of screenshots and the list of recent apps. */
 @Composable

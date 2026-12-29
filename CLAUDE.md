@@ -8,6 +8,19 @@ removes a file or section.
 | Path | Content |
 |---|---|
 | `README.md` | What the app is, status, how it works, joining a network, rules for contributions |
+| `doc/DESIGN.md` | What the app does and how: processes, library interface, storage, connection, recovery, screens, enrolment, tests, gaps |
+| `app/build.gradle.kts` | Build of the app, versions of Android |
+| `app/src/main/AndroidManifest.xml` | Permissions, services and their processes |
+| `app/src/main/aidl/` | Interfaces between the processes |
+| `app/src/main/kotlin/io/github/tigrino/bok/core/` | Library interface, its results, routes, state of the connection. No Android classes |
+| `app/src/main/kotlin/io/github/tigrino/bok/data/` | Networks, encrypted storage, the wish to be connected |
+| `app/src/main/kotlin/io/github/tigrino/bok/vpn/` | VPN service, check, recovery, notifications, log |
+| `app/src/main/kotlin/io/github/tigrino/bok/ui/` | Screens |
+| `app/src/main/res/` | Texts, icons, theme, backup rules |
+| `app/src/debug/` | Stand-in for the library, to be removed when the library is included |
+| `app/src/test/`, `app/src/androidTest/` | Unit tests, tests on a device |
+| `test/device/` | Tests of the installed app from outside, through adb |
+| `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/` | Build settings, versions of tools and libraries |
 | `CLAUDE.md` | This map |
 | `LICENSE` | MIT licence |
 | `.gitignore` | Excludes local files, signing keys, key material, captures, logs and build output |
@@ -24,5 +37,8 @@ removes a file or section.
 |---|---|
 | What may be committed | `README.md`, Contributing |
 | Parts of the app and their processes | `README.md`, How it works |
-| Enrolment of a device | `README.md`, Joining a network |
+| Enrolment of a device | `README.md`, Joining a network, and `doc/DESIGN.md`, section 9 |
+| Threats, rules, remaining risks | `doc/DESIGN.md`, sections 1 and 12 |
+| Behaviour after a crash or an update | `doc/DESIGN.md`, section 6 |
+| Texts about the state of a connection | `doc/DESIGN.md`, section 7 |
 | Wire format, replay protection, library | the Bok repository, `doc/` |

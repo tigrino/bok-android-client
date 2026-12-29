@@ -1,24 +1,62 @@
 package io.github.tigrino.bok.core
 
+import java.time.Duration
+import java.time.Instant
+import java.time.format.DateTimeParseException
+
 /** What the user is told about a connection. */
 enum class Health { OFF, CONNECTING, CONNECTED, NO_NETWORK, WRONG_CLOCK, NO_LIGHTHOUSE }
 
 /**
- * Finds the likely cause from what can be observed. A blocked network and a lighthouse that is
- * down look the same from here, so both are [Health.NO_LIGHTHOUSE].
- *
- * @param seconds since the node was first seen running
- * @param earlierTimeDrops packets dropped for a wrong time when the node was first seen. A few
- *   are normal after a start, so only a growing number counts.
+ * Finds the likely cause from what can be observed. A lighthouse that is down, a network that
+ * blocks the VPN and often also a wrong clock look the same from here.
  */
-fun health(status: NodeStatus, online: Boolean, seconds: Long, earlierTimeDrops: Long): Health = when {
-    status.state == "stopped" -> Health.OFF
-    !online -> Health.NO_NETWORK
-    status.lighthouseReached -> Health.CONNECTED
-    seconds < PATIENCE_SECONDS -> Health.CONNECTING
-    status.droppedForTime > earlierTimeDrops + NORMAL_TIME_DROPS -> Health.WRONG_CLOCK
-    else -> Health.NO_LIGHTHOUSE
+class HealthTracker {
+    // The last moment at which a new waiting time began.
+    private var reference: Long? = null
+    private var dropsThen = 0L
+    private var lastNetwork: Long? = null
+
+    /**
+     * @param network identifies the network below the VPN, null without one
+     * @param now a monotonic time in milliseconds
+     */
+    fun update(status: NodeStatus, network: Long?, now: Long): Health {
+        if (status.state == "stopped" || status.state == "stopping") {
+            reference = null
+            return Health.OFF
+        }
+        val since = reference.takeUnless { status.lighthouseReached || network != lastNetwork }
+            ?: now.also { dropsThen = status.droppedForTime }
+        reference = since
+        lastNetwork = network
+        return when {
+            network == null -> Health.NO_NETWORK
+            status.state == "starting" -> Health.CONNECTING
+            status.lighthouseReached -> Health.CONNECTED
+            now - since < PATIENCE_MS -> Health.CONNECTING
+            status.droppedForTime - dropsThen > NORMAL_DROPS -> Health.WRONG_CLOCK
+            else -> Health.NO_LIGHTHOUSE
+        }
+    }
+
+    private companion object {
+        const val PATIENCE_MS = 15_000L
+        const val NORMAL_DROPS = 10
+    }
 }
 
-const val PATIENCE_SECONDS = 15L
-private const val NORMAL_TIME_DROPS = 10
+enum class Expiry { VALID, SOON, EXPIRED, UNKNOWN }
+
+fun expiry(notAfter: String, now: Instant): Expiry {
+    val end = try {
+        Instant.parse(notAfter)
+    } catch (e: DateTimeParseException) {
+        return Expiry.UNKNOWN
+    }
+    return when {
+        !now.isBefore(end) -> Expiry.EXPIRED
+        !now.isBefore(end - Duration.ofDays(14)) -> Expiry.SOON
+        else -> Expiry.VALID
+    }
+}

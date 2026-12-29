@@ -4,6 +4,7 @@ import android.Manifest
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -60,13 +61,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // No field of this app is of use to a password manager, and some contain keys.
+        window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         wanted = savedInstanceState?.getString("wanted")
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.watch() } }
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) darkColors else lightColors) {
                 // home, import, log, network:ID or apps:ID
                 var place by rememberSaveable { mutableStateOf("home") }
-                val network = model.networks.find { it.id == place.substringAfter(':', "") }
+                val network = model.listing.networks.find { it.id == place.substringAfter(':', "") }
                 fun back() {
                     if (place == "import") model.discardImport()
                     place = if (place.startsWith("apps:")) "network:" + place.substringAfter(':') else "home"
@@ -78,7 +81,7 @@ class MainActivity : ComponentActivity() {
                     place.startsWith("network:") && network != null ->
                         NetworkScreen(model, network, ::connect, { place = "apps:" + network.id }, ::back)
                     place.startsWith("apps:") && network != null ->
-                        AppsScreen(network, { model.update(network.with(excludedApps = it)) }, ::back)
+                        AppsScreen(network, { model.excludeApps(network.id, it) }, ::back)
                     else -> HomeScreen(model, ::connect) { place = it }
                 }
             }

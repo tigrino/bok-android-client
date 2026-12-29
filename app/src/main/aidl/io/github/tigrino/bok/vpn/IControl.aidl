@@ -1,8 +1,7 @@
 package io.github.tigrino.bok.vpn;
 
-/** Calls from the screens into the process that contains the library. All of them can block. */
+/** Calls from the screens into the process of the VPN. All of them can block. */
 interface IControl {
-    String check(String config, String keys, String pki);
     String status();
     /** Why the last connection failed or ended, or null. */
     String lastError();

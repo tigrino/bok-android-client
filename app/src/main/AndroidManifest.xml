@@ -49,15 +49,30 @@
             </intent-filter>
         </service>
 
-        <!-- Lets the screens use the library in the same process without starting the VPN. -->
+        <!-- Status and disconnection for the screens. -->
         <service
             android:name=".vpn.ControlService"
             android:exported="false"
             android:process=":vpn" />
 
+        <!-- Checks imports. Isolated: no permissions, no network, no files of the app. -->
+        <service
+            android:name=".vpn.CheckService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":check" />
+
         <!-- In the process of the screens, restarts the VPN after a crash. -->
         <service
             android:name=".vpn.GuardService"
             android:exported="false" />
+
+        <receiver
+            android:name=".vpn.UpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
