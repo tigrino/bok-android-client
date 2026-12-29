@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bok</string>
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="delete">Delete</string>
+    <string name="share">Share</string>
+    <string name="clear">Clear</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="channel_connection">Connection</string>
+
+    <string name="networks_empty">No networks yet</string>
+    <string name="networks_empty_hint">Import the configuration that the administrator of your network gave you.</string>
+    <plurals name="networks_unreadable">
+        <item quantity="one">%1$d stored network cannot be read any more. Import it again.</item>
+        <item quantity="other">%1$d stored networks cannot be read any more. Import them again.</item>
+    </plurals>
+    <string name="add_network">Import network</string>
+    <string name="log">Log</string>
+
+    <string name="off">Off</string>
+    <string name="connecting">Connecting</string>
+    <string name="connected">Connected</string>
+    <string name="health_no_network">This device has no internet connection</string>
+    <string name="health_clock">Packets are refused because of their time. Switch on automatic date and time.</string>
+    <string name="health_no_lighthouse">No lighthouse answers. It may be down, or this internet connection blocks the VPN.</string>
+
+    <string name="crashed">The VPN has stopped because of repeated errors. Tap to open Bok.</string>
+    <string name="error_not_confirmed">Android has not confirmed Bok as VPN app</string>
+    <string name="error_no_network_selected">No network has been connected before</string>
+    <string name="error_unreadable">The stored network cannot be read. Import it again.</string>
+    <string name="error_internal">Internal error</string>
+
+    <string name="import_title">Import network</string>
+    <string name="field_name">Name on this device</string>
+    <string name="field_config">Configuration (YAML)</string>
+    <string name="field_keys">Network key</string>
+    <string name="field_pki_hint">Only needed if the configuration does not contain them:</string>
+    <string name="field_ca">CA certificate</string>
+    <string name="field_cert">Certificate of this device</string>
+    <string name="field_key">Private key of this device</string>
+    <string name="open_file">Open file</string>
+    <string name="file_too_large">The file is too large</string>
+    <string name="file_unreadable">The file cannot be read</string>
+    <string name="check">Check</string>
+    <string name="checking">Checking</string>
+    <string name="check_ok">Everything fits together</string>
+    <string name="check_summary">Device %1$s, address %2$s, certificate valid until %3$s</string>
+
+    <string name="code_config">The configuration cannot be used</string>
+    <string name="code_keys">The network key cannot be used</string>
+    <string name="code_ca">The CA certificate cannot be used</string>
+    <string name="code_cert">The certificate cannot be used</string>
+    <string name="code_key">The private key cannot be used</string>
+    <string name="code_cert_expired">A certificate has expired</string>
+    <string name="code_cert_not_yet_valid">The certificate is not valid yet. Check the clock of this device.</string>
+
+    <string name="devices">Devices</string>
+    <string name="no_devices">No connections yet. Devices appear when they exchange data.</string>
+    <string name="peer_pending">connecting</string>
+    <string name="peer_direct">direct</string>
+    <string name="peer_relayed">through a relay</string>
+    <string name="peer_lighthouse">lighthouse</string>
+    <string name="excluded_apps">Apps outside the VPN</string>
+    <string name="excluded_apps_hint">Changes apply to the next connection.</string>
+    <string name="always_on">Always-on VPN</string>
+    <string name="always_on_hint">Opens Android\'s settings. Android then connects the network that was used last.</string>
+    <string name="delete_question">Delete this network?</string>
+    <string name="delete_hint">Its private key exists only on this device and will be lost.</string>
+    <string name="log_empty">The log is empty</string>
+    <string name="version">Library: %1$s</string>
+</resources>

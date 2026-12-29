@@ -69,7 +69,7 @@ distribution through [F-Droid](https://f-droid.org).
   real host names, network names, addresses and other details of a deployment. Review
   `git diff --cached` before each commit. `.gitignore` is a safety net, not a check.
 - Examples and test data use 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32 and
-  `example.com`. Addresses inside the VPN use 10.99.0.0/24.
+  `example.com`. Addresses inside the VPN use 10.20.30.0/24.
 - Libraries must be open source, because F-Droid builds the app from source. No binaries are
   committed.
 - Changes to the protocol or to the library belong into the Bok repository.
