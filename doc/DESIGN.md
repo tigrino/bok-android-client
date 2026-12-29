@@ -363,8 +363,10 @@ the background.
 
 Android can accept this start and lose it, if the process has died while the tunnel was being
 created. The guard therefore looks at the wish three seconds later. The new service writes it again
-under its own name before anything else, so an unchanged wish means that it has not started. The
-guard then repeats the start, five times at most.
+under its own name as soon as it has shown its notification, so an unchanged wish means that it has
+not started, or only very slowly. The guard then repeats the start. After three starts it gives up,
+because Android may freeze the process after ten seconds. It also gives up if another VPN app has
+connected meanwhile, because a repetition would disconnect that one.
 
 After an update of the app, `UpdateReceiver` starts the VPN again if a wish exists. This does not
 count as a crash. A wish from before a restart of the device is not valid any more, always-on VPN
@@ -393,8 +395,8 @@ fun restartDelay(crashes: List<Long>, now: Long): Long?
   the start has failed.
 
 After a crash, Android restores the connection of the screens to `ControlService` later with every
-crash, up to minutes. The screens therefore connect again themselves at once. Otherwise they would
-show "Off" while the VPN runs.
+crash, up to minutes. The screens therefore connect again themselves, within a second while the app is
+visible. Otherwise they would show "Off" while the VPN runs.
 
 ## 7. What the user is told
 
@@ -531,6 +533,8 @@ Gaps:
   "Block connections without VPN" is on. The app does not hold the tunnel open meanwhile.
 - If the main process and the VPN process die together, only always-on VPN starts again, after a
   restart of the device.
+- If Android ends or freezes the main process in the seconds after a crash, the VPN may stay off without a
+  notification.
 - Before the first unlock after a restart, there is no VPN, because the keys are not available.
 - Android has no split DNS for VPN apps. With DNS servers, all names of the apps inside the VPN go
   to them, whatever `matchDomains` says.

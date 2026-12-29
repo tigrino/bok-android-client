@@ -120,7 +120,7 @@ class BokVpnService : VpnService() {
         }
         if (launching) stopper.execute(::stopNode) // Ends the start of the overtaken wish.
         try {
-            wish.set(id, owner, intent?.getLongExtra(EXTRA_COMMAND, 0) ?: 0)
+            wish.set(id, owner, intent?.getLongExtra(EXTRA_COMMAND, command()) ?: command())
         } catch (e: IOException) {
             failed(number, id, getString(R.string.error_storage))
             return START_NOT_STICKY

@@ -29,6 +29,7 @@ import io.github.tigrino.bok.data.Network
 import io.github.tigrino.bok.data.NetworkStore
 import io.github.tigrino.bok.data.Problem
 import io.github.tigrino.bok.data.Summary
+import io.github.tigrino.bok.data.Wish
 import io.github.tigrino.bok.vpn.BokVpnService
 import io.github.tigrino.bok.vpn.CheckService
 import io.github.tigrino.bok.vpn.ControlService
@@ -130,22 +131,23 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
         // The process of the VPN has ended. Android would connect again by itself, but after several
         // crashes only after minutes. The screens would show "Off" meanwhile, although the VPN runs.
-        override fun onServiceDisconnected(name: ComponentName) {
-            control = null
-            app.unbindService(this)
-            bind()
-        }
+        override fun onServiceDisconnected(name: ComponentName) = unbind()
     }
 
-    init {
-        bind()
-    }
+    private var bound = false
 
+    /** Called once per second while the app is visible, so a process that dies again does no harm. */
     private fun bind() {
-        app.bindService(Intent(app, ControlService::class.java), binding, Context.BIND_AUTO_CREATE)
+        if (!bound) bound = app.bindService(Intent(app, ControlService::class.java), binding, Context.BIND_AUTO_CREATE)
     }
 
-    override fun onCleared() = app.unbindService(binding)
+    private fun unbind() {
+        control = null
+        if (bound) app.unbindService(binding)
+        bound = false
+    }
+
+    override fun onCleared() = unbind()
 
     private fun reload() = viewModelScope.launch {
         listing = withContext(Dispatchers.IO) { store.list() }
@@ -155,6 +157,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     suspend fun watch() {
         reload()
         while (true) {
+            bind()
             refresh()
             delay(1000)
         }
@@ -328,7 +331,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun delete(network: Summary) {
         if (connection.id == network.id) disconnect()
-        change { store.delete(network.id) }
+        change {
+            // After a crash, the network is not connected at the moment but would be again.
+            if (Wish(app).id == network.id) BokVpnService.disconnect(app)
+            store.delete(network.id)
+        }
     }
 
     fun removeLost() = change { store.deleteLost() }
