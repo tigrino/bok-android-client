@@ -284,8 +284,9 @@ class BokVpnService : VpnService() {
         if (previous == null) {
             end(Problem(id, error))
         } else {
-            lastError.write(Problem(id, error))
+            // In this order, so that the screens never show the error beside "Connecting".
             Node.currentId = previous.id
+            lastError.write(Problem(id, error))
             try {
                 wish.set(previous.id, owner, command())
                 showNotification(previous.name)
