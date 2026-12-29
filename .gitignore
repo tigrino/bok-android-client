@@ -1,0 +1,38 @@
+# Dotfiles are local unless listed here
+.*
+!/.gitignore
+!/.gitmodules
+
+# Other local files
+/local/
+CLAUDE.local.md
+*.local.*
+local.properties
+
+# Signing keys, key material and real node configuration
+*.jks
+*.keystore
+*.p12
+keystore.properties
+*.key
+*.keys
+keys
+*.crt
+*.pem
+*.csr
+/config.yml
+/config.yaml
+
+# Traffic captures and logs may contain real addresses
+*.pcap
+*.pcapng
+*.log
+
+# Build and test output
+build/
+captures/
+*.apk
+*.aab
+*.idsig
+*.so
+*.hprof
