@@ -14,6 +14,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures {
         compose = true
@@ -52,4 +53,6 @@ dependencies {
     implementation(libs.activity.compose)
     testImplementation(libs.junit)
     testImplementation(libs.json)
+    androidTestImplementation(libs.test.runner)
+    androidTestImplementation(libs.test.junit)
 }

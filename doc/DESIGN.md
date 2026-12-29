@@ -86,7 +86,7 @@ duplicate of `logFd`, which stays with the caller.
 `bok_reload` is not used: a stored network is never edited, new keys or certificates come as a new
 import or by section 9. The functions for creating keys follow with section 9.
 
-`version` contains the number of the interface. If it is not 1, every check and every start is
+`version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1}`. If the number of the interface is not 1, every check and every start is
 refused with a message that names the wrong version.
 
 ```kotlin
@@ -124,8 +124,8 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
 
 - `Prefix.parse` accepts `ADDRESS/LENGTH` and returns null for everything else. The address is an
   IPv4 address of four decimal numbers without leading zeros, or an IPv6 address in one of the
-  usual text forms, without brackets and zone. The length is a decimal number without sign, 0 to 32
-  or 0 to 128. No spaces, no names.
+  usual text forms, also with an IPv4 address in the last 32 bits, without brackets and zone. The
+  length is a decimal number without sign and leading zeros, 0 to 32 or 0 to 128. No spaces, no names.
 - The address of a `Prefix` made by `parse` or `network` is in canonical form (RFC 5952, lower
   case, longest run of zeros as `::`), so that equal prefixes are equal objects.
   `2001:DB8:0:0::1/64` becomes `2001:db8::1`. An IPv4 address mapped into IPv6 is refused.
@@ -139,13 +139,13 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
   ```
 
   Required are `certificate` with `name` and `not_after`, `networks` with at least one entry, and
-  `mtu`. The others can be missing or null and then count as empty, `dns` as null. If a required
+  `mtu`, which is a positive number. The others can be missing or null and then count as empty, `dns` as null. If a required
   field is missing or anything has a wrong form, the result is `Invalid` with the code `internal`.
 - A text with `error` is `Invalid`: `{"code": "keys", "error": "..."}`. The codes are `config`,
   `keys`, `ca`, `cert`, `key`, `cert_expired`, `cert_not_yet_valid` and `internal`. A missing or
   unknown code becomes `internal`, the text of the error is kept.
 - The library can quote the configuration, so its texts are cleaned before they are shown: control
-  characters, line breaks and invisible format characters become a space, and texts are cut after 500
+  characters, line breaks and invisible format characters become one space each, and texts are cut after 500
   characters. This applies to `error`, `warnings` and the names of devices. An answer longer than
   256 Ki characters is `Invalid` with the code `internal`.
 - `NodeStatus.parse` reads
@@ -157,7 +157,8 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
   ```
 
   `state` is `stopped`, `starting`, `running` or `stopping`. `bok`, `name` and `remote` can be
-  null, and `name` is null during the first handshake. Only `state` is required. `relayed` is true if `relays` is not empty. `droppedForTime` is the counter
+  null, and `name` is null during the first handshake. Only `state` is required, another value than these
+  four counts as unreadable. A missing `pending` or `lighthouse` counts as false. `relayed` is true if `relays` is not empty. `droppedForTime` is the counter
   `bok.drop.time`, 0 if it is missing. A text that cannot be read counts as `STOPPED`.
 - `lighthouseReached` is true if a peer is a lighthouse and not pending.
 
@@ -278,6 +279,7 @@ meanwhile, creating the foreground service or the tun device fails. The error sa
 ```kotlin
 package io.github.tigrino.bok.core
 fun isFullTunnel(routes: List<Prefix>): Boolean
+fun isFullTunnel(result: CheckResult.Valid): Boolean
 fun tunRoutes(networks: List<Prefix>, routes: List<Prefix>): List<Prefix>
 fun mtuTooSmall(result: CheckResult.Valid): Boolean
 fun uncovered(servers: List<String>, routes: List<Prefix>): List<String>   // servers outside all routes
@@ -285,8 +287,11 @@ fun uncovered(servers: List<String>, routes: List<Prefix>): List<String>   // se
 
 - `isFullTunnel` is true if the routes cover more than half of all IPv4 addresses, or more than half of
   2000::/3, the range of all public IPv6 addresses. Overlapping routes count once. This recognises a
-  default route in any number of parts and "everything except private networks", but neither a single
-  half nor the private range fc00::/7.
+  default route in any number of parts and "everything except private networks", but neither half of
+  IPv4 nor the private range fc00::/7. `::/1` counts, because it contains 2000::/3 completely.
+- `isFullTunnel` of a result and `tunRoutes` apply this to `routes` and to those entries of `networks`
+  that are larger than a /8. A usual network of the VPN itself must not turn one half into more than
+  half, but a configuration must not be able to hide a part of its routes there either.
 - `tunRoutes` returns the networks of `networks`, then those of `routes`, without host bits and
   duplicates. If exactly one of the two families is covered in this sense, the default route of the
   other one is added at the end, 0.0.0.0/0 or ::/0. The library drops what it cannot deliver. Without
@@ -372,6 +377,7 @@ fun restartDelay(crashes: List<Long>, now: Long): Long?
   after the clock was set back, do not count either.
 - `nextAttempt` returns this delay for the stored crashes and adds the new one. At the limit it
   deletes the wish and returns null. Without a wish it returns null.
+- After `clear`, all crashes are forgotten.
 - `set` with the same id keeps the stored crashes, with another id it starts at 0.
 - If the VPN is not started again, a notification tells the user. It says whether the limit was reached or
   Android has refused the start.
@@ -390,7 +396,7 @@ internet through it, because filtered networks look like that. `now` is a monoto
 milliseconds.
 
 The *reference* is the latest of these moments: the node was first seen as not stopped, a
-lighthouse was reached, the network changed, `droppedForTime` fell (another node). The first row that applies decides:
+lighthouse was reached (the last call with a reached lighthouse), the network changed, `droppedForTime` fell (another node). The first row that applies decides:
 
 | Condition | Result | Text |
 |---|---|---|

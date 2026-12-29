@@ -273,7 +273,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val f = form
         val network = Network(
             NetworkStore.newId(), f.name.trim(), f.config, f.keys, f.pki,
-            notAfter = result.notAfter, allTraffic = isFullTunnel(result.networks + result.routes),
+            notAfter = result.notAfter, allTraffic = isFullTunnel(result),
             routes = tunRoutes(result.networks, result.routes).map { it.toString() },
             dnsServers = result.dns?.servers.orEmpty(),
         )

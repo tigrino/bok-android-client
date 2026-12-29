@@ -1,5 +1,7 @@
 package io.github.tigrino.bok.core
 
+import java.math.BigInteger
+
 /** An address with the length of its prefix. The address is in canonical form. */
 data class Prefix(val address: String, val length: Int) {
     val isV6 get() = ':' in address
@@ -11,7 +13,7 @@ data class Prefix(val address: String, val length: Int) {
             val slash = text.indexOf('/')
             if (slash < 0) return null
             val digits = text.substring(slash + 1)
-            if (digits.length !in 1..3 || digits.any { it !in '0'..'9' }) return null
+            if (digits.length !in 1..3 || digits.any { it !in '0'..'9' } || (digits.length > 1 && digits[0] == '0')) return null
             val bytes = parseAddress(text.substring(0, slash)) ?: return null
             val length = digits.toInt()
             return if (length <= bytes.size * 8) Prefix(formatAddress(bytes), length) else null
@@ -32,24 +34,35 @@ fun Prefix.network(): Prefix {
 /** The public IPv6 addresses. Whoever carries them carries all IPv6 traffic of the internet. */
 private val PUBLIC_V6 = Prefix("2000::", 3)
 
-/** The share of the block [whole] that the routes cover. Overlapping routes count once. */
-private fun share(routes: List<Prefix>, whole: Prefix): Double {
+/** Whether the routes cover more than half of the block [whole]. Overlapping routes count once. */
+private fun coverMost(routes: List<Prefix>, whole: Prefix): Boolean {
     val blocks = routes.filter { it.isV6 == whole.isV6 }.map { it.network() }.toSet()
     val lengths = blocks.map { it.length }.distinct()
     fun within(p: Prefix, length: Int) = Prefix(p.address, length).network()
-    if (lengths.any { it <= whole.length && within(whole, it) in blocks }) return 1.0
-    return blocks.filter { b ->
+    if (lengths.any { it <= whole.length && within(whole, it) in blocks }) return true
+    // Exact numbers, because a double would lose small blocks.
+    val bits = if (whole.isV6) 128 else 32
+    val covered = blocks.filter { b ->
         b.length > whole.length && within(b, whole.length) == whole &&
             lengths.none { it < b.length && within(b, it) in blocks }
-    }.sumOf { Math.scalb(1.0, whole.length - it.length) }
+    }.sumOf { BigInteger.ONE.shiftLeft(bits - it.length) }
+    return covered > BigInteger.ONE.shiftLeft(bits - whole.length - 1)
 }
 
-private fun coversV4(routes: List<Prefix>) = share(routes, Prefix("0.0.0.0", 0)) > 0.5
+private fun coversV4(routes: List<Prefix>) = coverMost(routes, Prefix("0.0.0.0", 0))
 
-private fun coversV6(routes: List<Prefix>) = share(routes, PUBLIC_V6) > 0.5
+private fun coversV6(routes: List<Prefix>) = coverMost(routes, PUBLIC_V6)
 
 /** Whether the routes are meant to carry all traffic, in however many parts. */
 fun isFullTunnel(routes: List<Prefix>): Boolean = coversV4(routes) || coversV6(routes)
+
+fun isFullTunnel(result: CheckResult.Valid): Boolean = isFullTunnel(large(result.networks) + result.routes)
+
+/**
+ * A usual network of the VPN itself must not turn half of all addresses into more than half. A very
+ * large one counts, so that a configuration cannot hide a part of its routes there.
+ */
+private fun large(networks: List<Prefix>) = networks.filter { it.length < 8 }
 
 /**
  * The routes of the tun device. If only one family has a full tunnel, the other one gets a
@@ -57,8 +70,9 @@ fun isFullTunnel(routes: List<Prefix>): Boolean = coversV4(routes) || coversV6(r
  */
 fun tunRoutes(networks: List<Prefix>, routes: List<Prefix>): List<Prefix> {
     val all = (networks + routes).map { it.network() }.distinct()
-    val v4 = coversV4(all)
-    val v6 = coversV6(all)
+    val carried = large(networks) + routes
+    val v4 = coversV4(carried)
+    val v6 = coversV6(carried)
     return when {
         v4 && !v6 -> all + Prefix("::", 0)
         v6 && !v4 -> all + Prefix("0.0.0.0", 0)
@@ -71,7 +85,7 @@ fun tunRoutes(networks: List<Prefix>, routes: List<Prefix>): List<Prefix> {
  * missing without an error, and IPv6 would leave beside the VPN.
  */
 fun mtuTooSmall(result: CheckResult.Valid): Boolean =
-    result.mtu < 1280 && isFullTunnel(result.networks + result.routes)
+    result.mtu < 1280 && isFullTunnel(result)
 
 /** The DNS servers that none of the routes covers. They are reached outside the VPN. */
 fun uncovered(servers: List<String>, routes: List<Prefix>): List<String> = servers.filter { server ->

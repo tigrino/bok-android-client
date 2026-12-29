@@ -32,14 +32,18 @@ private class FakeBok : BokCore {
         if (instruction(config, "crash")?.trim() == call) Process.killProcess(Process.myPid())
     }
 
+    // Android has a function for this only from version 9 on.
+    private val isolated = Process.myUid() % 100_000 >= 99_000
+
     override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE}}"""
 
     override fun check(config: String, keys: String, pki: String?): String {
         crash(config, "check")
+        instruction(config, "check-delay")?.let { Thread.sleep(it.trim().toLong() * 1000) }
         return when {
             "bok:" !in config -> """{"code":"config","error":"no bok section"}"""
             !keys.trimStart().startsWith("bok1:") -> """{"code":"keys","error":"no key"}"""
-            else -> instruction(config, "recheck").takeUnless { Process.isIsolated() } ?: instruction(config, "check") ?: """{"networks":["10.20.30.3/24"],"unsafe_routes":[],"mtu":1300,
+            else -> instruction(config, "recheck").takeUnless { isolated } ?: instruction(config, "check") ?: """{"networks":["10.20.30.3/24"],"unsafe_routes":[],"mtu":1300,
                 "dns":null,"certificate":{"name":"stand-in","not_after":"2030-01-01T00:00:00Z"},
                 "warnings":["This build contains no Bok library and carries no traffic."]}"""
         }

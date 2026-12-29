@@ -35,7 +35,7 @@ sealed interface CheckResult {
                     networks = o.getJSONArray("networks").texts().map { it.toPrefix() }
                         .ifEmpty { throw JSONException("no network") },
                     routes = o.listOrNull("unsafe_routes").objects().map { it.text("route").toPrefix() },
-                    mtu = o.get("mtu") as? Int ?: throw JSONException("mtu is not a number"),
+                    mtu = (o.get("mtu") as? Int)?.takeIf { it > 0 } ?: throw JSONException("mtu is not a positive number"),
                     deviceName = clean(certificate.text("name")),
                     notAfter = certificate.text("not_after"),
                     dns = o.objectOrNull("dns")?.let {

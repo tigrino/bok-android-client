@@ -107,7 +107,7 @@ fun ImportScreen(model: MainViewModel, back: () -> Unit) {
                     result.warnings.forEach { Text(it) }
                     val routes = tunRoutes(result.networks, result.routes)
                     Text(stringResource(R.string.carries, routes.joinToString()))
-                    val allTraffic = isFullTunnel(result.networks + result.routes)
+                    val allTraffic = isFullTunnel(result)
                     val servers = result.dns?.servers.orEmpty()
                     if (allTraffic) {
                         Confirmation(stringResource(R.string.all_traffic), model.trafficConfirmed) { model.trafficConfirmed = it }

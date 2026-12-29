@@ -228,7 +228,7 @@ class BokVpnService : VpnService() {
      * another process, with a configuration that nobody trusted yet.
      */
     private fun confirmed(network: StoredNetwork, checked: CheckResult.Valid): Boolean =
-        network.allTraffic == isFullTunnel(checked.networks + checked.routes) &&
+        network.allTraffic == isFullTunnel(checked) &&
             network.routes.toSet() == tunRoutes(checked.networks, checked.routes).map { it.toString() }.toSet() &&
             network.dnsServers.toSet() == checked.dns?.servers.orEmpty().toSet()
 
@@ -240,7 +240,7 @@ class BokVpnService : VpnService() {
         checked.networks.forEach { builder.addAddress(it.address, it.length) }
         tunRoutes(checked.networks, checked.routes).forEach { builder.addRoute(it.address, it.length) }
         // Android would otherwise block a family that the VPN does not use at all.
-        if (!isFullTunnel(checked.networks + checked.routes)) {
+        if (!isFullTunnel(checked)) {
             builder.allowFamily(OsConstants.AF_INET).allowFamily(OsConstants.AF_INET6)
         }
         checked.dns?.let { dns ->
