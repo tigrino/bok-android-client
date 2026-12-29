@@ -1,11 +1,15 @@
 package io.github.tigrino.bok.vpn
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
 import io.github.tigrino.bok.R
+import io.github.tigrino.bok.data.LastError
+import io.github.tigrino.bok.data.Problem
 import io.github.tigrino.bok.data.Wish
+import java.io.IOException
 
 /**
  * Restarts the VPN after a crash. Android does not do it reliably, not even for always-on VPN:
@@ -16,15 +20,35 @@ import io.github.tigrino.bok.data.Wish
  * process has gone, for whatever reason, Android destroys this service.
  */
 class GuardService : Service() {
-    override fun onBind(intent: Intent): IBinder = Binder()
+    private var owner: String? = null
+
+    override fun onBind(intent: Intent): IBinder {
+        owner = intent.getStringExtra(EXTRA_OWNER)
+        return Binder()
+    }
 
     override fun onDestroy() {
         super.onDestroy()
         val wish = Wish(this)
         val id = wish.id ?: return
-        val delay = wish.nextAttempt(System.currentTimeMillis())
+        // Another instance of the VPN service has started meanwhile, with a guard of its own.
+        if (wish.owner != owner) return
+        val delay = try {
+            wish.nextAttempt(System.currentTimeMillis())
+        } catch (e: IOException) {
+            null
+        }
         if (delay != null && BokVpnService.restart(this, id, delay)) return
         wish.clear()
-        Notifications(this).ended(getString(R.string.crashed))
+        val text = getString(if (delay == null) R.string.crashed_repeatedly else R.string.crashed)
+        LastError(this).write(Problem(id, text))
+        Notifications(this).ended(text)
+    }
+
+    companion object {
+        private const val EXTRA_OWNER = "owner"
+
+        fun intent(context: Context, owner: String): Intent =
+            Intent(context, GuardService::class.java).putExtra(EXTRA_OWNER, owner)
     }
 }

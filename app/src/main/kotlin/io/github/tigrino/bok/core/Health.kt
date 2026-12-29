@@ -26,7 +26,9 @@ class HealthTracker {
             reference = null
             return Health.OFF
         }
-        val since = reference.takeUnless { status.lighthouseReached || network != lastNetwork }
+        // The counter only falls if another node has taken over between two calls.
+        val renewed = status.lighthouseReached || network != lastNetwork || status.droppedForTime < dropsThen
+        val since = reference.takeUnless { renewed }
             ?: now.also { dropsThen = status.droppedForTime }
         reference = since
         lastNetwork = network

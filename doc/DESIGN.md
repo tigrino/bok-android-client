@@ -37,7 +37,7 @@ accessibility service that the user has switched on. Section 12 lists the remain
 
 - `PendingIntent`s are explicit and immutable. `MainActivity` ignores the content of intents.
 - `VpnService.Builder.allowBypass` is never called.
-- The lock screen shows that a VPN is active, not the name of the network.
+- The lock screen shows that a VPN is active or has ended, not the name of the network and no reason.
 - Libraries are open source, and their checksums are recorded for Gradle. The Bok library is a
   submodule pinned to a commit. No binaries are committed.
 
@@ -59,7 +59,7 @@ connection nor cause a DNS query there. The service in `:vpn` checks a stored ne
 every start.
 
 Only `MainActivity` and `BokVpnService` are exported, the latter with the permission
-`BIND_VPN_SERVICE`, which covers starting and binding.
+`BIND_VPN_SERVICE`, which covers starting and binding. Components that libraries add are removed.
 
 ## 3. Library
 
@@ -80,7 +80,8 @@ interface BokCore {
 
 `start` owns `tunFd` from the call on, also if it fails. `start` returns an error or null.
 `await` blocks until the node has stopped and returns the reason, or null after a normal stop.
-`stop` returns when the node has stopped and ends a start in progress.
+`stop` returns when the node has stopped and ends a start in progress. The library works on a
+duplicate of `logFd`, which stays with the caller.
 
 `bok_reload` is not used: a stored network is never edited, new keys or certificates come as a new
 import or by section 9. The functions for creating keys follow with section 9.
@@ -143,6 +144,10 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
 - A text with `error` is `Invalid`: `{"code": "keys", "error": "..."}`. The codes are `config`,
   `keys`, `ca`, `cert`, `key`, `cert_expired`, `cert_not_yet_valid` and `internal`. A missing or
   unknown code becomes `internal`, the text of the error is kept.
+- The library can quote the configuration, so its texts are cleaned before they are shown: control
+  characters, line breaks and invisible format characters become a space, and texts are cut after 500
+  characters. This applies to `error`, `warnings` and the names of devices. An answer longer than
+  256 Ki characters is `Invalid` with the code `internal`.
 - `NodeStatus.parse` reads
 
   ```
@@ -160,14 +165,14 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
 
 A network consists of an id (UUID), a name, the configuration (YAML), the network keys, the
 optional PEM texts `ca`, `cert` and `key` as JSON (`pki`), the apps that stay outside the VPN, and
-facts from the check at the import: expiry of the certificate, whether the VPN carries all traffic,
-and whether it sets DNS servers.
+what the user has seen and confirmed at the import: expiry of the certificate, whether the VPN
+carries all traffic, its routes as returned by `tunRoutes`, and its DNS servers.
 
 ```kotlin
 package io.github.tigrino.bok.data
 class Network(val id: String, val name: String, val config: String, val keys: String,
-    val pki: String?, val notAfter: String, val allTraffic: Boolean, val ownDns: Boolean,
-    val excludedApps: Set<String> = emptySet()) {
+    val pki: String?, val notAfter: String, val allTraffic: Boolean, val routes: List<String>,
+    val dnsServers: List<String>, val excludedApps: Set<String> = emptySet()) {
     fun withExcludedApps(apps: Set<String>): Network
     fun toJson(): String
     companion object {
@@ -177,7 +182,7 @@ class Network(val id: String, val name: String, val config: String, val keys: St
 }
 /** What the screens need. It contains no secret. */
 data class Summary(val id: String, val name: String, val notAfter: String, val allTraffic: Boolean,
-    val ownDns: Boolean, val excludedApps: Set<String>)
+    val routes: List<String>, val dnsServers: List<String>, val excludedApps: Set<String>)
 data class Listing(val networks: List<Summary>, val lost: Int, val unavailable: Int)
 sealed interface Loaded {
     class Found(val network: Network) : Loaded
@@ -189,8 +194,9 @@ class NetworkStore(context: Context) {
     var activeId: String?
     fun list(): Listing
     fun load(id: String): Loaded
-    fun save(network: Network)
+    fun save(network: Network)          // throws IOException, KeyMissingException
     fun delete(id: String)
+    fun deleteLost()
     companion object { fun newId(): String }
 }
 ```
@@ -201,7 +207,11 @@ class NetworkStore(context: Context) {
 - Every network is one file, encrypted with AES-256-GCM. The id is authenticated with the content,
   so that a file renamed to another id cannot be read. An id that is not a UUID in lower case is
   never used as a file name: `load` returns `Missing`, `save` fails.
-- The key is in the Android Keystore and cannot be exported. Only `save` creates it. It is bound
+- The key is in the Android Keystore and cannot be exported. Only `save` creates it, and only if no
+  network is stored. If networks exist and the key does not, `save` fails with
+  `KeyMissingException` and changes nothing, because some versions of Android also report a key as
+  missing when the Keystore cannot be reached. The user can remove the unreadable networks with
+  `deleteLost`, after a question, and then import again. The key is bound
   neither to a screen lock nor to an unlocked device, because the VPN must return while the
   device is locked.
 - `load` tells apart: `Missing` (no such file), `Lost` (the key is gone, or the file is damaged or
@@ -212,12 +222,16 @@ class NetworkStore(context: Context) {
   Always-on VPN uses it. Deleting this network resets it.
 
 All files are in the directory that Android always excludes from backups and transfers to other
-devices. In addition, backups are switched off. Files are replaced atomically, except the log.
+devices. In addition, backups are switched off. Except the log, a file is replaced by writing a
+temporary file, flushing it to the storage and renaming it, so that a reader in any process sees the
+old or the new content. Changes of networks happen one after the other. An error while writing,
+for example because the storage is full, is shown and never ends the app or leaves a connection in
+an unclear state. The log is the exception: it is not essential, so its errors are ignored.
 
 | File | Written by |
 |---|---|
 | networks, `activeId` | main process |
-| `wish` | `:vpn`, and the main process only after `:vpn` has gone |
+| `wish`, last error | `:vpn`, and the main process only after `:vpn` has gone or when the user dismisses the error |
 | log | `:vpn`. The main process only empties it |
 
 ## 5. Connection
@@ -230,13 +244,18 @@ stores `activeId` and starts `BokVpnService` with the id. The service is a foreg
 type `systemExempted` and shows the notification that Android demands, with an action to
 disconnect. It then
 
-1. loads the network and calls `check`,
-2. ends the node of the previous network, if there is one, and waits until it has stopped,
-3. creates the tun device (section 5.2),
-4. calls `start` and waits for the end of the node in a thread of its own.
+1. waits until `GuardService` is connected (section 6), for at most five seconds,
+2. loads the network, calls `check`, and compares the result with what the user has confirmed: if the
+   routes, the DNS servers or the statement about all traffic differ, it refuses the network and
+   asks for a new import,
+3. creates the tun device (section 5.2), which replaces the one of a previous network without a gap,
+4. ends the node of the previous network, if there is one, and waits until it has stopped,
+5. calls `start` and waits for the end of the node in a thread of its own.
 
-If step 1 fails while another network is connected, that network stays connected, and the reason is
-shown. If a step fails otherwise, the connection ends with this error (section 5.5).
+While a network is being connected, the screens show it as "Connecting", also if the node of another
+network still runs. If step 2 fails while another network is connected, that network stays
+connected, and the reason is shown. If a step fails otherwise, the connection ends with this error
+(section 5.5).
 
 Android starts the service without an id for always-on VPN, also several times. If a network is
 connected or being connected, such a start has no effect. Otherwise the network of `activeId` is
@@ -260,15 +279,21 @@ meanwhile, creating the foreground service or the tun device fails. The error sa
 package io.github.tigrino.bok.core
 fun isFullTunnel(routes: List<Prefix>): Boolean
 fun tunRoutes(networks: List<Prefix>, routes: List<Prefix>): List<Prefix>
+fun mtuTooSmall(result: CheckResult.Valid): Boolean
+fun uncovered(servers: List<String>, routes: List<Prefix>): List<String>   // servers outside all routes
 ```
 
-- `isFullTunnel` is true if a route of either family has a length of 7 or less. This covers default
-  routes in any number of parts. Larger blocks do not occur for other reasons.
+- `isFullTunnel` is true if the routes cover more than half of all IPv4 addresses, or more than half of
+  2000::/3, the range of all public IPv6 addresses. Overlapping routes count once. This recognises a
+  default route in any number of parts and "everything except private networks", but neither a single
+  half nor the private range fc00::/7.
 - `tunRoutes` returns the networks of `networks`, then those of `routes`, without host bits and
-  duplicates. If exactly one of the two families has a route of length 7 or less, the default route
-  of the other family is added at the end, 0.0.0.0/0 or ::/0. The library drops what it cannot
-  deliver. Without this, the other family would leave beside a VPN that is meant to carry
-  everything.
+  duplicates. If exactly one of the two families is covered in this sense, the default route of the
+  other one is added at the end, 0.0.0.0/0 or ::/0. The library drops what it cannot deliver. Without
+  this, the other family would leave beside a VPN that is meant to carry everything.
+- A full tunnel needs an MTU of at least 1280. Below that, Linux removes IPv6 from the device, and
+  IPv6 would leave beside the VPN without an error. Such a configuration is refused, at the import
+  and at every start.
 - Without a full tunnel, both families may use the network below. Android would otherwise block a
   family for which the tun device has no address, and with it the normal internet connection.
 
@@ -278,8 +303,11 @@ default route and with Android's setting "Block connections without VPN".
 ### 5.3 Overtaking
 
 Each wish to connect or disconnect overtakes the earlier ones. A disconnection during a start or
-during the waiting time of section 6 ends it, and no node is left running. The last wish always
-wins, also if the switch is used quickly several times.
+during the waiting time of section 6 ends it, and no node is left running. Connecting another network
+also ends a start in progress. The last wish always wins, also if the switch is used quickly several
+times or while the process of the VPN is still starting or has just crashed. The screens send both
+kinds of wishes as start commands to the service, because Android keeps their order. After switching
+off, the network is shown as off at once.
 
 ### 5.4 Change of the network
 
@@ -292,8 +320,11 @@ changed.
 | Cause | Result |
 |---|---|
 | User, notification, another VPN app takes over | Disconnected, no error |
-| Error of the node or during the start | Disconnected, the reason is shown on the home screen and as a notification that can be dismissed |
+| Error of the node or during the start | Disconnected, the reason is shown as a notification, on the home screen with the name of the network until it is dismissed or the next connection starts, and on the page of the network |
 | Crash of the process | Section 6 |
+
+The last error is stored in a file, so that it survives the end of the process. Errors that the library
+reports with a code are introduced by a text of the app.
 
 The notification matters because traffic uses the normal connection again after the end of a VPN,
 unless the user has switched on "Block connections without VPN".
@@ -314,9 +345,10 @@ does it itself.
 The file `wish` contains the id of the network that is supposed to be connected. It is written
 before every start and deleted whenever a connection ends on purpose or with an error. The VPN
 service binds `GuardService` in the main process with `BIND_AUTO_CREATE` and releases it only after
-the wish has been deleted. When the VPN process is gone, Android destroys the guard. If the wish
+the wish has been deleted. The wish also names the instance of the service that has written it, and a
+guard ignores wishes of other instances. When the VPN process is gone, Android destroys the guard. If the wish
 still exists then, the guard starts the VPN service again at once and passes the waiting time. The
-service shows "Reconnecting" and waits in the foreground, because Android may freeze a process in
+service shows "Reconnecting" in its notification and waits in the foreground, because Android may freeze a process in
 the background.
 
 After an update of the app, `UpdateReceiver` starts the VPN again if a wish exists. This does not
@@ -327,7 +359,7 @@ uses `activeId` instead.
 package io.github.tigrino.bok.data
 class Wish(context: Context) {
     val id: String?
-    fun set(id: String)
+    fun set(id: String, owner: String = "")   // throws IOException
     fun clear()
     fun nextAttempt(now: Long): Long?
 }
@@ -341,7 +373,8 @@ fun restartDelay(crashes: List<Long>, now: Long): Long?
 - `nextAttempt` returns this delay for the stored crashes and adds the new one. At the limit it
   deletes the wish and returns null. Without a wish it returns null.
 - `set` with the same id keeps the stored crashes, with another id it starts at 0.
-- If the VPN is not started again, a notification tells the user.
+- If the VPN is not started again, a notification tells the user. It says whether the limit was reached or
+  Android has refused the start.
 
 ## 7. What the user is told
 
@@ -357,7 +390,7 @@ internet through it, because filtered networks look like that. `now` is a monoto
 milliseconds.
 
 The *reference* is the latest of these moments: the node was first seen as not stopped, a
-lighthouse was reached, the network changed. The first row that applies decides:
+lighthouse was reached, the network changed, `droppedForTime` fell (another node). The first row that applies decides:
 
 | Condition | Result | Text |
 |---|---|---|
@@ -367,7 +400,7 @@ lighthouse was reached, the network changed. The first row that applies decides:
 | A lighthouse is reached | `CONNECTED` | Connected |
 | Less than 15 seconds since the reference | `CONNECTING` | Connecting |
 | `droppedForTime` has grown by more than 10 since the reference | `WRONG_CLOCK` | Packets are refused because of their time. Switch on automatic date and time |
-| Otherwise | `NO_LIGHTHOUSE` | No lighthouse answers. It may be down, this network may block the VPN, or the clock of this device may be wrong |
+| Otherwise | `NO_LIGHTHOUSE` | No lighthouse answers. Lighthouses help devices find each other. It may be down, this network may block the VPN, or the clock of this device may be wrong |
 
 Some drops are normal after a start, therefore the 10. A lighthouse drops packets with a wrong time
 silently, so a wrong clock can also look like a lighthouse that is down, and the last text names
@@ -379,21 +412,23 @@ fun expiry(notAfter: String, now: java.time.Instant): Expiry
 ```
 
 `EXPIRED` from the moment `notAfter` on, `SOON` in the 14 days before it (exactly 14 days before
-included), `UNKNOWN` if the text is not a time in the form `2027-12-01T00:00:00Z`. The home screen and the
+included), `UNKNOWN` if the text is not a time like `2027-12-01T00:00:00Z`. The screens show dates in the time zone
+and form of the device. The home screen and the
 page of the network show a hint for `SOON` and `EXPIRED`.
 
 ## 8. Screens
 
 | Screen | Content |
 |---|---|
-| Home | Networks with switch and state, hints about certificates, last error, import, log |
+| Home | Networks with switch and state, hints about certificates, last error, unreadable networks and their removal, import, log |
 | Import | Section 8.1 |
-| Network | State, devices with VPN addresses and path, what the VPN carries, apps outside the VPN, link to always-on VPN, delete |
+| Network | State, devices with VPN addresses and path (direct, through a relay, or unknown), what the VPN carries (routes, DNS servers, warnings of section 8.1), apps outside the VPN, link to always-on VPN, delete |
 | Apps | All apps with a start screen, to be left out of the VPN. A change applies to the next connection, and the screen says so |
-| Log | The last 64 KiB, share after a warning, empty |
+| Log | The last 64 KiB, newest at the end and visible first, version of the library, share after a warning, empty |
 | Join | *Planned*, section 9 |
 
-Deleting a connected network disconnects it. A name cannot be changed later.
+Deleting a connected network disconnects it. A name cannot be changed later. The networks are read again
+whenever the app becomes visible. Every switch and check box has a label for screen readers.
 
 ### 8.1 Import
 
@@ -401,16 +436,18 @@ Deleting a connected network disconnects it. A name cannot be changed later.
   needed if the configuration does not contain them. Each can be pasted or read from a file.
 - All fields together may have at most 64 KiB as UTF-8. A larger file is refused.
 - *Check* calls the library in `:check`. If that process ends during the check, the configuration
-  is refused with a message that says so.
+  is refused with a message that says so, also if it does not answer within 20 seconds. *Check* can be
+  repeated without a change.
 - After a successful check the page shows: name of the device, addresses, expiry, warnings, all
   routes, the DNS servers, and these statements if they apply:
   - "All internet traffic of this device goes through this network", for a full tunnel. It has to be
     confirmed with a check box. The page recommends Android's setting "Block connections without
     VPN" for such networks.
-  - "All name lookups go to ...", if DNS servers are set. It has to be confirmed as well.
+  - "All name lookups go to ...", if DNS servers are set. It has to be confirmed as well. A server that
+    none of the routes covers is reached outside the VPN, and the page warns about that.
   - A warning, if a full tunnel sets no DNS servers: the names are then looked up in the network below.
 - *Save* is possible only for exactly the input that was checked, with all confirmations given. A
-  change of the input discards result and confirmations.
+  change of the input discards result and confirmations. The input is only discarded after it was stored.
 - The input is never written into Android's saved state. It is discarded when the page is left.
 - The page blocks screenshots and autofill. Private key and network keys are masked. The fields
   ask the keyboard not to learn. The page recommends files, because other apps may see the
@@ -426,7 +463,9 @@ The library creates a request with `bok_enroll_request` and opens the reply with
    discards the request.
 2. The request is shown as QR code and text, with its code of four groups. The administrator types
    this code into the command. A hint says that a request or reply sent by mail or messenger
-   shows the provider that Bok is used, and that the QR codes avoid this.
+   shows the provider that Bok is used, and that the QR codes avoid this. Sharing or copying
+   contains only the request, never its code, and the code cannot be copied: whoever replaces the
+   request on its way could replace the code in the same message as well.
 3. The reply comes from a QR code, a file or a pasted text.
 4. *First enrolment:* the app shows the name of the network and asks the user to **type** the code of
    the CA, obtained from the administrator by telephone or in person. It does not display the
@@ -434,11 +473,15 @@ The library creates a request with `bok_enroll_request` and opens the reply with
    L as 1. Until the code fits, the result is only kept in memory.
 5. *Renewal:* the app passes the stored CA as `known_ca`. If the reply comes from another CA, it is
    refused, and the app does not offer to continue as a first enrolment. The new `ca` replaces the
-   stored one completely.
+   stored one completely. The result says in the field `known` whether it was checked against
+   `known_ca`. Without it, the code of the CA has to be typed. Deleting a network and joining it
+   again as new is possible, for example if a CA key was stolen, but the app does not suggest it as
+   the answer to a refused reply, because that is what the sender of a false reply wants.
 6. The time `created` is stored with the network. If the network already has settings with a later
    time, the app shows both times and asks.
 7. The app calls `check`, shows what section 8.1 demands with the same confirmations, and stores the
-   network.
+   network. A result that `check` refuses is never stored, whatever the reason.
+8. New network keys arrive in the same way, with a new request.
 
 ## 10. Log
 

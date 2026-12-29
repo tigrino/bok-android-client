@@ -3,19 +3,27 @@ package io.github.tigrino.bok.vpn
 import android.content.Context
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
-/** The log of the library and of the service. It stays on the device. */
+/**
+ * The log of the library and of the service. It stays on the device. It is not essential, so errors
+ * while writing it are ignored.
+ */
 class LogFile(context: Context) {
     private val file = File(context.noBackupFilesDir, "bok.log")
 
     /** Opened for appending, so that several writers do not overwrite each other. */
     fun open() = FileOutputStream(file, true)
 
-    fun add(message: String) = open().use {
-        it.write("${Instant.now().truncatedTo(ChronoUnit.SECONDS)} app: $message\n".encodeToByteArray())
+    fun add(message: String) = try {
+        open().use {
+            it.write("${Instant.now().truncatedTo(ChronoUnit.SECONDS)} app: $message\n".encodeToByteArray())
+        }
+    } catch (e: IOException) {
+        // See above.
     }
 
     fun tail(): String {
@@ -34,7 +42,11 @@ class LogFile(context: Context) {
     }
 
     /** Cuts the file instead of deleting it, because the library keeps it open. */
-    fun clear() = FileOutputStream(file).close()
+    fun clear() = try {
+        FileOutputStream(file).close()
+    } catch (e: IOException) {
+        // See above.
+    }
 
     fun limit() {
         if (file.length() > MAX_BYTES) clear()

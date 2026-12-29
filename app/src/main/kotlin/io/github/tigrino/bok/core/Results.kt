@@ -25,9 +25,10 @@ sealed interface CheckResult {
             setOf("config", "keys", "ca", "cert", "key", "cert_expired", "cert_not_yet_valid", "internal")
 
         fun parse(text: String): CheckResult = try {
+            if (text.length > MAX_ANSWER) throw JSONException("too long")
             val o = JSONObject(text)
             if (o.has("error")) {
-                Invalid((o.opt("code") as? String)?.takeIf { it in CODES } ?: "internal", o.text("error"))
+                Invalid((o.opt("code") as? String)?.takeIf { it in CODES } ?: "internal", clean(o.text("error")))
             } else {
                 val certificate = o.getJSONObject("certificate")
                 Valid(
@@ -35,7 +36,7 @@ sealed interface CheckResult {
                         .ifEmpty { throw JSONException("no network") },
                     routes = o.listOrNull("unsafe_routes").objects().map { it.text("route").toPrefix() },
                     mtu = o.get("mtu") as? Int ?: throw JSONException("mtu is not a number"),
-                    deviceName = certificate.text("name"),
+                    deviceName = clean(certificate.text("name")),
                     notAfter = certificate.text("not_after"),
                     dns = o.objectOrNull("dns")?.let {
                         Dns(
@@ -44,12 +45,17 @@ sealed interface CheckResult {
                             it.listOrNull("match_domains").texts(),
                         )
                     },
-                    warnings = o.listOrNull("warnings").texts(),
+                    warnings = o.listOrNull("warnings").texts().map(::clean),
                 )
             }
         } catch (e: JSONException) {
-            Invalid("internal", "unexpected answer of the library")
+            unexpected()
+        } catch (e: StackOverflowError) {
+            // Android's parser has no limit for nested values.
+            unexpected()
         }
+
+        private fun unexpected() = Invalid("internal", "unexpected answer of the library")
     }
 }
 
@@ -75,7 +81,7 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
                 state = o.text("state").also { if (it !in STATES) throw JSONException("unknown state") },
                 peers = o.listOrNull("peers").objects().map { p ->
                     Peer(
-                        name = p.textOrNull("name"),
+                        name = p.textOrNull("name")?.let(::clean),
                         addresses = p.listOrNull("vpn_addrs").texts(),
                         remote = p.textOrNull("remote"),
                         relayed = (p.listOrNull("relays")?.length() ?: 0) > 0,
@@ -86,6 +92,8 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
                 droppedForTime = o.objectOrNull("bok")?.objectOrNull("counters")?.optLong("bok.drop.time") ?: 0,
             )
         } catch (e: JSONException) {
+            STOPPED
+        } catch (e: StackOverflowError) {
             STOPPED
         }
 
@@ -98,6 +106,26 @@ fun interfaceOf(version: String): Int? = try {
     JSONObject(version).opt("interface") as? Int
 } catch (e: JSONException) {
     null
+}
+
+private const val MAX_ANSWER = 256 shl 10
+private const val MAX_SHOWN = 500
+
+/**
+ * The library can quote a configuration that nobody trusts yet. Line breaks and invisible
+ * characters could make its texts look like those of the app.
+ */
+private fun clean(text: String): String = buildString {
+    var i = 0
+    while (i < text.length && length < MAX_SHOWN) {
+        val c = text.codePointAt(i)
+        i += Character.charCount(c)
+        when (Character.getType(c).toByte()) {
+            Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
+            Character.SURROGATE, Character.UNASSIGNED -> append(' ')
+            else -> if (length + Character.charCount(c) <= MAX_SHOWN) appendCodePoint(c) else return@buildString
+        }
+    }
 }
 
 // The getters of org.json convert numbers to texts and differ between Android and the version

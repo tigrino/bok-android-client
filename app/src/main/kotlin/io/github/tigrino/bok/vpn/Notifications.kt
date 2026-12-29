@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
+import androidx.annotation.StringRes
 import io.github.tigrino.bok.R
 import io.github.tigrino.bok.ui.MainActivity
 
@@ -26,7 +27,7 @@ class Notifications(private val context: Context) {
         val disconnect = PendingIntent.getService(
             context, 1, BokVpnService.disconnectIntent(context), PendingIntent.FLAG_IMMUTABLE,
         )
-        return builder(CONNECTION, text)
+        return builder(CONNECTION, text, R.string.lock_screen_active)
             .setOngoing(true)
             .addAction(
                 Notification.Action.Builder(
@@ -41,18 +42,18 @@ class Notifications(private val context: Context) {
         val text = context.getString(R.string.ended, reason)
         manager.notify(
             ENDED,
-            builder(PROBLEMS, text).setStyle(Notification.BigTextStyle().bigText(text)).setAutoCancel(true).build(),
+            builder(PROBLEMS, text, R.string.lock_screen_ended).setStyle(Notification.BigTextStyle().bigText(text)).setAutoCancel(true).build(),
         )
     }
 
     fun clearEnded() = manager.cancel(ENDED)
 
     // The lock screen gets a version without the name of the network and the reason.
-    private fun builder(channel: String, text: String) = plain(channel)
+    private fun builder(channel: String, text: String, @StringRes public: Int) = plain(channel)
         .setContentText(text)
         .setContentIntent(openApp(context))
         .setVisibility(Notification.VISIBILITY_PRIVATE)
-        .setPublicVersion(plain(channel).build())
+        .setPublicVersion(plain(channel).setContentText(context.getString(public)).build())
 
     private fun plain(channel: String) = Notification.Builder(context, channel)
         .setSmallIcon(R.drawable.ic_vpn)

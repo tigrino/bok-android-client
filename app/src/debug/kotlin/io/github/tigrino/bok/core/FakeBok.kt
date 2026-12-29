@@ -17,6 +17,9 @@ private class FakeBok : BokCore {
         /** The reason, empty for a normal stop. */
         val end = CompletableFuture<String>()
         val closed = CompletableFuture<Unit>()
+
+        @Volatile
+        var started = false
     }
 
     private var node: Node? = null
@@ -36,7 +39,7 @@ private class FakeBok : BokCore {
         return when {
             "bok:" !in config -> """{"code":"config","error":"no bok section"}"""
             !keys.trimStart().startsWith("bok1:") -> """{"code":"keys","error":"no key"}"""
-            else -> instruction(config, "check") ?: """{"networks":["10.20.30.3/24"],"unsafe_routes":[],"mtu":1300,
+            else -> instruction(config, "recheck").takeUnless { Process.isIsolated() } ?: instruction(config, "check") ?: """{"networks":["10.20.30.3/24"],"unsafe_routes":[],"mtu":1300,
                 "dns":null,"certificate":{"name":"stand-in","not_after":"2030-01-01T00:00:00Z"},
                 "warnings":["This build contains no Bok library and carries no traffic."]}"""
         }
@@ -58,12 +61,15 @@ private class FakeBok : BokCore {
             true
         } catch (e: TimeoutException) {
             false
+        } catch (e: InterruptedException) {
+            true
         }
         val error = if (stopped) "stopped during the start" else instruction(config, "start-error")
         if (error != null) {
             finish(new, null)
             return error
         }
+        new.started = true
         thread { finish(new, new.end.get().ifEmpty { null }) }
         instruction(config, "end-after")?.split(' ', limit = 2)?.let { (seconds, reason) ->
             thread {
@@ -96,7 +102,10 @@ private class FakeBok : BokCore {
 
     override fun rebind() = Unit
 
-    override fun status() = synchronized(this) { node }?.status ?: """{"state":"stopped"}"""
+    override fun status(): String {
+        val node = synchronized(this) { node } ?: return """{"state":"stopped"}"""
+        return if (node.started) node.status else """{"state":"starting"}"""
+    }
 
     private companion object {
         const val STATUS = """{"state":"running","peers":[

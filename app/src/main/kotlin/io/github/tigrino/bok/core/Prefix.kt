@@ -4,6 +4,8 @@ package io.github.tigrino.bok.core
 data class Prefix(val address: String, val length: Int) {
     val isV6 get() = ':' in address
 
+    override fun toString() = "$address/$length"
+
     companion object {
         fun parse(text: String): Prefix? {
             val slash = text.indexOf('/')
@@ -27,10 +29,27 @@ fun Prefix.network(): Prefix {
     return Prefix(formatAddress(bytes), length)
 }
 
-/** Larger blocks than a /8 are only used to carry everything, in one part or in several. */
-private const val FULL_TUNNEL_LENGTH = 7
+/** The public IPv6 addresses. Whoever carries them carries all IPv6 traffic of the internet. */
+private val PUBLIC_V6 = Prefix("2000::", 3)
 
-fun isFullTunnel(routes: List<Prefix>): Boolean = routes.any { it.length <= FULL_TUNNEL_LENGTH }
+/** The share of the block [whole] that the routes cover. Overlapping routes count once. */
+private fun share(routes: List<Prefix>, whole: Prefix): Double {
+    val blocks = routes.filter { it.isV6 == whole.isV6 }.map { it.network() }.toSet()
+    val lengths = blocks.map { it.length }.distinct()
+    fun within(p: Prefix, length: Int) = Prefix(p.address, length).network()
+    if (lengths.any { it <= whole.length && within(whole, it) in blocks }) return 1.0
+    return blocks.filter { b ->
+        b.length > whole.length && within(b, whole.length) == whole &&
+            lengths.none { it < b.length && within(b, it) in blocks }
+    }.sumOf { Math.scalb(1.0, whole.length - it.length) }
+}
+
+private fun coversV4(routes: List<Prefix>) = share(routes, Prefix("0.0.0.0", 0)) > 0.5
+
+private fun coversV6(routes: List<Prefix>) = share(routes, PUBLIC_V6) > 0.5
+
+/** Whether the routes are meant to carry all traffic, in however many parts. */
+fun isFullTunnel(routes: List<Prefix>): Boolean = coversV4(routes) || coversV6(routes)
 
 /**
  * The routes of the tun device. If only one family has a full tunnel, the other one gets a
@@ -38,12 +57,26 @@ fun isFullTunnel(routes: List<Prefix>): Boolean = routes.any { it.length <= FULL
  */
 fun tunRoutes(networks: List<Prefix>, routes: List<Prefix>): List<Prefix> {
     val all = (networks + routes).map { it.network() }.distinct()
-    val (v6, v4) = all.partition { it.isV6 }
+    val v4 = coversV4(all)
+    val v6 = coversV6(all)
     return when {
-        isFullTunnel(v4) && !isFullTunnel(v6) -> all + Prefix("::", 0)
-        isFullTunnel(v6) && !isFullTunnel(v4) -> all + Prefix("0.0.0.0", 0)
+        v4 && !v6 -> all + Prefix("::", 0)
+        v6 && !v4 -> all + Prefix("0.0.0.0", 0)
         else -> all
     }
+}
+
+/**
+ * Linux removes IPv6 from a device with an MTU below 1280. The default route for IPv6 would then be
+ * missing without an error, and IPv6 would leave beside the VPN.
+ */
+fun mtuTooSmall(result: CheckResult.Valid): Boolean =
+    result.mtu < 1280 && isFullTunnel(result.networks + result.routes)
+
+/** The DNS servers that none of the routes covers. They are reached outside the VPN. */
+fun uncovered(servers: List<String>, routes: List<Prefix>): List<String> = servers.filter { server ->
+    val host = Prefix.parse(if (':' in server) "$server/128" else "$server/32")
+    host == null || routes.none { it.isV6 == host.isV6 && Prefix(host.address, it.length).network() == it.network() }
 }
 
 // Not InetAddress: it accepts names and would look them up.

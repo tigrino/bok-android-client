@@ -10,7 +10,7 @@ interface BokCore {
     fun version(): String
     fun check(config: String, keys: String, pki: String?): String
 
-    /** Takes ownership of [tunFd] in every case, also if it fails. */
+    /** Takes ownership of [tunFd] in every case, also if it fails. Works on a duplicate of [logFd]. */
     fun start(config: String, keys: String, pki: String?, tunFd: Int, logFd: Int): String?
 
     /** Blocks until the node has stopped and returns the reason, or null after a normal stop. */

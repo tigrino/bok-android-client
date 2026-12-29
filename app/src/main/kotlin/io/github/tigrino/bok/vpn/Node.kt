@@ -7,9 +7,11 @@ import io.github.tigrino.bok.core.createBok
 object Node {
     val core: BokCore by lazy { createBok() }
 
-    @Volatile
-    var lastError: String? = null
-
+    /** The network that is connected or being connected. */
     @Volatile
     var currentId: String? = null
+
+    /** The node of [currentId] does not run yet, but perhaps still that of another network. */
+    @Volatile
+    var starting = false
 }

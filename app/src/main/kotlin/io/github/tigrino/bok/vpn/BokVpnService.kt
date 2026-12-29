@@ -17,13 +17,21 @@ import io.github.tigrino.bok.R
 import io.github.tigrino.bok.core.CheckResult
 import io.github.tigrino.bok.core.interfaceError
 import io.github.tigrino.bok.core.isFullTunnel
+import io.github.tigrino.bok.core.mtuTooSmall
 import io.github.tigrino.bok.core.tunRoutes
+import io.github.tigrino.bok.data.LastError
 import io.github.tigrino.bok.data.Loaded
 import io.github.tigrino.bok.data.NetworkStore
+import io.github.tigrino.bok.data.Problem
 import io.github.tigrino.bok.data.Wish
+import io.github.tigrino.bok.explain
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import io.github.tigrino.bok.data.Network as StoredNetwork
 
 /**
  * Runs one node. Android starts it for always-on VPN, the screens start it with the id of a
@@ -31,8 +39,8 @@ import kotlin.concurrent.thread
  *
  * [lock] protects the fields below it. The library is never called while it is held, because its
  * functions can block. Starts run on [starter], one after the other, and stops on [stopper], so
- * that a stop can end a start in progress. A start first waits for the stops that were ordered
- * before it.
+ * that a stop can end a start in progress. Before the library starts a node, all stops that were
+ * ordered earlier are finished.
  */
 class BokVpnService : VpnService() {
     private class Run(val id: String, val name: String)
@@ -42,6 +50,10 @@ class BokVpnService : VpnService() {
     private val log by lazy { LogFile(this) }
     private val wish by lazy { Wish(this) }
     private val notifications by lazy { Notifications(this) }
+    private val lastError by lazy { LastError(this) }
+
+    /** Distinguishes this instance in the wish. */
+    private val owner = UUID.randomUUID().toString()
 
     private val lock = Any()
 
@@ -51,11 +63,19 @@ class BokVpnService : VpnService() {
     /** The node that is meant to run. It is null before an intended end. */
     private var current: Run? = null
     private var starting = false
+        set(value) {
+            field = value
+            Node.starting = value
+        }
+
+    /** The library is starting a node or is about to. A stop has to be repeated until this is over. */
+    private var launching = false
     private var lastStartId = 0
 
     private var guarded = false
+    private val guardReady = CountDownLatch(1)
     private val guard = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, service: IBinder) = Unit
+        override fun onServiceConnected(name: ComponentName, service: IBinder) = guardReady.countDown()
         override fun onServiceDisconnected(name: ComponentName) = Unit
     }
 
@@ -68,7 +88,6 @@ class BokVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
         starter.scheduleWithFixedDelay(log::limit, 0, 1, TimeUnit.MINUTES)
     }
@@ -85,25 +104,31 @@ class BokVpnService : VpnService() {
         val again = requested == null && (starting || current != null)
         val text = if (delay > 0) R.string.reconnecting else R.string.connecting
         try {
-            showNotification(if (again) current?.name ?: getString(text) else getString(text))
+            showNotification(if (again && !starting) current?.name ?: getString(text) else getString(text))
         } catch (e: SecurityException) {
             // Android allows the type of this service only to the app that is confirmed as VPN.
-            failed(++generation, getString(R.string.error_taken_over))
+            failed(++generation, requested, getString(R.string.error_taken_over))
             return START_NOT_STICKY
         }
         if (again) return START_NOT_STICKY
         val number = ++generation
         val id = requested ?: NetworkStore(this).activeId
         if (id == null) {
-            failed(number, getString(R.string.error_no_network_selected))
+            failed(number, null, getString(R.string.error_no_network_selected))
+            return START_NOT_STICKY
+        }
+        if (launching) stopper.execute(::stopNode) // Ends the start of the overtaken wish.
+        try {
+            wish.set(id, owner)
+        } catch (e: IOException) {
+            failed(number, id, getString(R.string.error_storage))
             return START_NOT_STICKY
         }
         starting = true
-        wish.set(id)
         Node.currentId = id
-        Node.lastError = null
+        lastError.clear()
         notifications.clearEnded()
-        if (!guarded) guarded = bindService(Intent(this, GuardService::class.java), guard, Context.BIND_AUTO_CREATE)
+        if (!guarded) guarded = bindService(GuardService.intent(this, owner), guard, Context.BIND_AUTO_CREATE)
         starter.schedule({ connect(id, number) }, delay, TimeUnit.MILLISECONDS)
         START_NOT_STICKY
     }
@@ -118,35 +143,48 @@ class BokVpnService : VpnService() {
             // Only the type: the text of an exception could quote a configuration.
             "${getString(R.string.error_internal)} (${e.javaClass.simpleName})"
         }
-        if (error != null) failed(number, error)
+        if (error != null) failed(number, id, error)
+    }
+
+    /** Stops the node, also one that the library is just starting. Runs on [stopper]. */
+    private fun stopNode() {
+        Node.core.stop()
+        while (synchronized(lock) { launching }) {
+            Thread.sleep(50)
+            Node.core.stop()
+        }
     }
 
     /** Returns an error, or null if the node runs or the work has become void. */
     private fun tryConnect(id: String, number: Int): String? {
+        log.limit()
+        // A crash before the guard exists would go unnoticed.
+        guardReady.await(5, TimeUnit.SECONDS)
         Node.core.interfaceError()?.let { return it }
         val network = when (val loaded = NetworkStore(this).load(id)) {
             is Loaded.Found -> loaded.network
             Loaded.Unavailable -> return getString(R.string.error_unavailable)
-            Loaded.Missing, Loaded.Lost -> return getString(R.string.error_lost)
+            Loaded.Missing -> return getString(R.string.error_missing)
+            Loaded.Lost -> return getString(R.string.error_lost)
         }
         val checked = when (val r = CheckResult.parse(Node.core.check(network.config, network.keys, network.pki))) {
-            is CheckResult.Invalid -> return r.error
+            is CheckResult.Invalid -> return r.explain(this)
             is CheckResult.Valid -> r
         }
+        if (!confirmed(network, checked)) return getString(R.string.error_changed)
+        if (mtuTooSmall(checked)) return getString(R.string.mtu_too_small)
         synchronized(lock) {
             if (number != generation) return null
             current = null // Its end is intended from now on.
         }
-        stopper.submit { Node.core.stop() }.get()
-        if (overtaken(number)) return null
-        val tun = openTun(network.name, checked, network.excludedApps) ?: return getString(R.string.error_taken_over)
-        val error = log.open().use { out ->
-            ParcelFileDescriptor.dup(out.fd).use { logFd ->
-                // From here on the library owns the descriptor, also if it fails.
-                Node.core.start(network.config, network.keys, network.pki, tun.detachFd(), logFd.fd)
-            }
-        }
-        if (error != null) return error
+        // The new device replaces the old one, so that no traffic leaves in between.
+        val tun = try {
+            openTun(network.name, checked, network.excludedApps)
+        } finally {
+            stopper.submit(::stopNode).get()
+        } ?: return getString(R.string.error_taken_over)
+        val error = tun.use { launch(network, it, number) ?: return null }
+        if (error.isNotEmpty()) return error
         val run = Run(id, network.name)
         val mine = synchronized(lock) {
             (number == generation).also {
@@ -166,6 +204,33 @@ class BokVpnService : VpnService() {
         thread(name = "await") { ended(run, Node.core.await()) }
         return null
     }
+
+    /** Returns an error, an empty text if the node runs, or null if it was overtaken before. */
+    private fun launch(network: StoredNetwork, tun: ParcelFileDescriptor, number: Int): String? {
+        synchronized(lock) {
+            if (number != generation) return null
+            launching = true
+        }
+        try {
+            log.open().use { out ->
+                ParcelFileDescriptor.dup(out.fd).use { logFd ->
+                    // From detachFd on, the library owns the descriptor, also if it fails.
+                    return Node.core.start(network.config, network.keys, network.pki, tun.detachFd(), logFd.fd).orEmpty()
+                }
+            }
+        } finally {
+            synchronized(lock) { launching = false }
+        }
+    }
+
+    /**
+     * Whether the check returns what the user has seen and confirmed at the import. That check ran in
+     * another process, with a configuration that nobody trusted yet.
+     */
+    private fun confirmed(network: StoredNetwork, checked: CheckResult.Valid): Boolean =
+        network.allTraffic == isFullTunnel(checked.networks + checked.routes) &&
+            network.routes.toSet() == tunRoutes(checked.networks, checked.routes).map { it.toString() }.toSet() &&
+            network.dnsServers.toSet() == checked.dns?.servers.orEmpty().toSet()
 
     private fun openTun(name: String, checked: CheckResult.Valid, excludedApps: Set<String>): ParcelFileDescriptor? {
         val builder = Builder()
@@ -197,18 +262,24 @@ class BokVpnService : VpnService() {
     }
 
     /** A start has failed. The previous node goes on if it still runs. */
-    private fun failed(number: Int, error: String): Unit = synchronized(lock) {
+    private fun failed(number: Int, id: String?, error: String): Unit = synchronized(lock) {
         if (number != generation) return
         starting = false
         log.add("start failed: $error")
         val previous = current
         if (previous == null) {
-            end(error)
+            end(Problem(id, error))
         } else {
-            Node.lastError = error
+            lastError.write(Problem(id, error))
             Node.currentId = previous.id
-            wish.set(previous.id)
-            showNotification(previous.name)
+            try {
+                wish.set(previous.id, owner)
+                showNotification(previous.name)
+            } catch (e: IOException) {
+                // The node goes on, but would not be restarted after a crash.
+            } catch (e: SecurityException) {
+                // Another VPN app has taken over, onRevoke follows.
+            }
         }
     }
 
@@ -218,16 +289,17 @@ class BokVpnService : VpnService() {
         current = null
         log.add(if (reason == null) "stopped" else "stopped: $reason")
         // If a start is in progress, it decides how this goes on.
-        if (!starting) end(reason ?: getString(R.string.error_stopped))
+        if (!starting) end(Problem(run.id, reason ?: getString(R.string.error_stopped)))
     }
 
     private fun disconnectNode(): Unit = synchronized(lock) {
         val number = ++generation
         starting = false
         current = null
+        Node.currentId = null
         wish.clear()
         stopper.execute {
-            Node.core.stop()
+            stopNode()
             synchronized(lock) {
                 if (number == generation) {
                     log.add("disconnected")
@@ -238,11 +310,13 @@ class BokVpnService : VpnService() {
     }
 
     /** Ends the service. With [lock] held. */
-    private fun end(error: String?) {
+    private fun end(problem: Problem?) {
         wish.clear()
         Node.currentId = null
-        Node.lastError = error
-        if (error != null) notifications.ended(error)
+        if (problem != null) {
+            lastError.write(problem)
+            notifications.ended(problem.text)
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
         // Does nothing if Android has already accepted another start.
         stopSelf(lastStartId)
@@ -251,16 +325,17 @@ class BokVpnService : VpnService() {
     override fun onRevoke() = disconnectNode()
 
     override fun onDestroy() {
-        instance = null
         synchronized(lock) {
             generation++
+            starting = false
             current = null
+            Node.currentId = null
             wish.clear()
         }
         // Only after the wish is gone, because the guard would restart the VPN otherwise.
         if (guarded) unbindService(guard)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
-        stopper.execute { Node.core.stop() }
+        stopper.execute(::stopNode)
         stopper.shutdown()
         starter.shutdownNow()
         super.onDestroy()
@@ -279,14 +354,6 @@ class BokVpnService : VpnService() {
         private const val ACTION_DISCONNECT = "io.github.tigrino.bok.DISCONNECT"
         private const val EXTRA_ID = "id"
         private const val EXTRA_DELAY = "delay"
-
-        @Volatile
-        private var instance: BokVpnService? = null
-
-        /** Only works inside the process of the service. */
-        fun disconnect() {
-            instance?.disconnectNode()
-        }
 
         fun disconnectIntent(context: Context): Intent =
             Intent(context, BokVpnService::class.java).setAction(ACTION_DISCONNECT)

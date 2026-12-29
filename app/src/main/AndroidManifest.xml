@@ -28,6 +28,7 @@
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
+            android:taskAffinity=""
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -35,7 +36,7 @@
             </intent-filter>
         </activity>
 
-        <!-- The only process that loads the Bok library. A crash there leaves the screens alone.
+        <!-- The process of the node. A crash of the library there leaves the screens alone.
              Lint does not know that a confirmed VPN app may use systemExempted. -->
         <service
             android:name=".vpn.BokVpnService"
@@ -74,5 +75,14 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Added by libraries, not needed here. -->
+        <receiver
+            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+            tools:node="remove" />
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="remove" />
     </application>
 </manifest>

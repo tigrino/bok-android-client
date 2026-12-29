@@ -16,13 +16,14 @@ class Network(
     val pki: String?,
     val notAfter: String,
     val allTraffic: Boolean,
-    val ownDns: Boolean,
+    val routes: List<String>,
+    val dnsServers: List<String>,
     val excludedApps: Set<String> = emptySet(),
 ) {
     fun withExcludedApps(apps: Set<String>) =
-        Network(id, name, config, keys, pki, notAfter, allTraffic, ownDns, apps)
+        Network(id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, apps)
 
-    fun summary() = Summary(id, name, notAfter, allTraffic, ownDns, excludedApps)
+    fun summary() = Summary(id, name, notAfter, allTraffic, routes, dnsServers, excludedApps)
 
     fun toJson(): String = JSONObject()
         .put("name", name)
@@ -31,7 +32,8 @@ class Network(
         .put("pki", pki ?: JSONObject.NULL)
         .put("not_after", notAfter)
         .put("all_traffic", allTraffic)
-        .put("own_dns", ownDns)
+        .put("routes", JSONArray(routes))
+        .put("dns_servers", JSONArray(dnsServers))
         .put("excluded_apps", JSONArray(excludedApps.sorted()))
         .toString()
 
@@ -41,7 +43,7 @@ class Network(
     companion object {
         fun fromJson(id: String, text: String): Network {
             val o = JSONObject(text)
-            val apps = o.getJSONArray("excluded_apps")
+            fun texts(name: String) = o.getJSONArray(name).let { a -> (0 until a.length()).map { a.getString(it) } }
             return Network(
                 id = id,
                 name = o.getString("name"),
@@ -50,8 +52,9 @@ class Network(
                 pki = if (o.isNull("pki")) null else o.getString("pki"),
                 notAfter = o.getString("not_after"),
                 allTraffic = o.getBoolean("all_traffic"),
-                ownDns = o.getBoolean("own_dns"),
-                excludedApps = (0 until apps.length()).map { apps.getString(it) }.toSet(),
+                routes = texts("routes"),
+                dnsServers = texts("dns_servers"),
+                excludedApps = texts("excluded_apps").toSet(),
             )
         }
 
@@ -69,6 +72,7 @@ data class Summary(
     val name: String,
     val notAfter: String,
     val allTraffic: Boolean,
-    val ownDns: Boolean,
+    val routes: List<String>,
+    val dnsServers: List<String>,
     val excludedApps: Set<String>,
 )

@@ -4,12 +4,12 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
-import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.UUID
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -17,6 +17,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONException
+
+/** Networks are stored, but the key to them is missing or cannot be found at the moment. */
+class KeyMissingException : IOException()
 
 data class Listing(
     val networks: List<Summary>,
@@ -39,12 +42,12 @@ sealed interface Loaded {
  */
 class NetworkStore(context: Context) {
     private val dir = File(context.noBackupFilesDir, "networks").apply { mkdirs() }
-    private val activeFile = AtomicFile(File(context.noBackupFilesDir, "active"))
+    private val activeFile = File(context.noBackupFilesDir, "active")
 
     /** The network that was switched on last. Always-on VPN uses it. */
     var activeId: String?
         get() = try {
-            activeFile.readFully().decodeToString().takeIf(::isId)
+            activeFile.readText().takeIf(::isId)
         } catch (e: IOException) {
             null
         }
@@ -64,7 +67,7 @@ class NetworkStore(context: Context) {
     fun load(id: String): Loaded {
         if (!isId(id)) return Loaded.Missing
         val data = try {
-            file(id).readFully()
+            file(id).readBytes()
         } catch (e: FileNotFoundException) {
             return Loaded.Missing
         } catch (e: IOException) {
@@ -85,25 +88,43 @@ class NetworkStore(context: Context) {
             Loaded.Unavailable
         } catch (e: IOException) {
             Loaded.Unavailable
+        } catch (e: ProviderException) {
+            // Errors of the Keystore can be unchecked.
+            Loaded.Unavailable
         }
     }
 
-    fun save(network: Network) = synchronized(LOCK) {
+    fun save(network: Network): Unit = synchronized(LOCK) {
         require(isId(network.id)) { "not an id" }
-        val key = storedKey() ?: createKey()
-        file(network.id).replace(encrypt(key, network.toJson().encodeToByteArray(), network.id))
+        try {
+            val key = storedKey() ?: if (ids().isEmpty()) createKey() else throw KeyMissingException()
+            file(network.id).replace(encrypt(key, network.toJson().encodeToByteArray(), network.id))
+        } catch (e: GeneralSecurityException) {
+            throw IOException(e)
+        } catch (e: ProviderException) {
+            throw IOException(e)
+        }
     }
 
-    fun delete(id: String) {
+    /** Changes a stored network. Does nothing if it is gone or cannot be read. */
+    fun change(id: String, edit: (Network) -> Network): Unit = synchronized(LOCK) {
+        (load(id) as? Loaded.Found)?.let { save(edit(it.network)) }
+    }
+
+    fun deleteLost(): Unit = synchronized(LOCK) {
+        ids().filter { load(it) == Loaded.Lost }.forEach(::delete)
+    }
+
+    fun delete(id: String): Unit = synchronized(LOCK) {
         if (!isId(id)) return
         if (activeId == id) activeId = null
         file(id).delete()
     }
 
-    // AtomicFile keeps an unfinished new version beside the file. It is not an id.
+    // Temporary files have other names.
     private fun ids() = dir.list().orEmpty().filter(::isId)
 
-    private fun file(id: String) = AtomicFile(File(dir, id))
+    private fun file(id: String) = File(dir, id)
 
     // The id is authenticated, so that one file cannot take the place of another.
     private fun encrypt(key: SecretKey, plain: ByteArray, id: String): ByteArray {
@@ -144,16 +165,5 @@ class NetworkStore(context: Context) {
 
         // Ids become file names.
         private fun isId(text: String) = ID.matches(text)
-    }
-}
-
-fun AtomicFile.replace(data: ByteArray) {
-    val out = startWrite()
-    try {
-        out.write(data)
-        finishWrite(out)
-    } catch (e: IOException) {
-        failWrite(out)
-        throw e
     }
 }

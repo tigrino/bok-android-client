@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import io.github.tigrino.bok.R
+import io.github.tigrino.bok.data.LastError
+import io.github.tigrino.bok.data.Problem
 import io.github.tigrino.bok.data.Wish
 
 /** An update of the app ends all its processes, and Android restarts only always-on VPN. */
@@ -14,6 +16,8 @@ class UpdateReceiver : BroadcastReceiver() {
         val id = wish.id ?: return
         if (BokVpnService.restart(context, id, 0)) return
         wish.clear()
-        Notifications(context).ended(context.getString(R.string.error_not_restarted))
+        val text = context.getString(R.string.error_not_restarted)
+        LastError(context).write(Problem(id, text))
+        Notifications(context).ended(text)
     }
 }

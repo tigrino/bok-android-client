@@ -5,7 +5,9 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.Settings
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.LocalActivity
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,15 +48,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.github.tigrino.bok.R
 import io.github.tigrino.bok.core.Health
 import io.github.tigrino.bok.core.Peer
+import io.github.tigrino.bok.core.Prefix
+import io.github.tigrino.bok.core.uncovered
 import io.github.tigrino.bok.core.Expiry
 import io.github.tigrino.bok.core.expiry
 import io.github.tigrino.bok.data.Summary
+import java.time.DateTimeException
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -90,6 +103,13 @@ private fun healthText(health: Health) = stringResource(
 @Composable
 fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, open: (String) -> Unit) {
     val connection = model.connection
+    var removing by remember { mutableStateOf(false) }
+    if (removing) Question(
+        R.string.remove_lost_question, R.string.remove_lost_hint, R.string.delete,
+    ) { yes ->
+        removing = false
+        if (yes) model.removeLost()
+    }
     Page(
         stringResource(R.string.app_name), null,
         actions = { TextButton({ open("log") }) { Text(stringResource(R.string.log)) } },
@@ -98,18 +118,20 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, open: (String) -
             Modifier.fillMaxSize().padding(inner).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (connection.error != null) item {
-                Text(connection.error, color = MaterialTheme.colorScheme.error)
+            val listing = model.listing ?: return@LazyColumn
+            connection.problem?.let { problem ->
+                item {
+                    val name = listing.networks.find { it.id == problem.id }?.name
+                    ErrorText(if (name == null) problem.text else "$name: ${problem.text}")
+                    TextButton({ model.dismissProblem() }) { Text(stringResource(R.string.dismiss)) }
+                }
             }
-            val listing = model.listing
             if (listing.lost > 0) item {
-                Text(pluralStringResource(R.plurals.networks_lost, listing.lost, listing.lost), color = MaterialTheme.colorScheme.error)
+                ErrorText(pluralStringResource(R.plurals.networks_lost, listing.lost, listing.lost))
+                TextButton({ removing = true }) { Text(stringResource(R.string.remove_lost)) }
             }
             if (listing.unavailable > 0) item {
-                Text(
-                    pluralStringResource(R.plurals.networks_unavailable, listing.unavailable, listing.unavailable),
-                    color = MaterialTheme.colorScheme.error,
-                )
+                ErrorText(pluralStringResource(R.plurals.networks_unavailable, listing.unavailable, listing.unavailable))
             }
             if (listing.networks.isEmpty()) item {
                 Column(Modifier.padding(vertical = 24.dp), Arrangement.spacedBy(8.dp)) {
@@ -126,7 +148,7 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, open: (String) -
                             Text(healthText(if (current) connection.health else Health.OFF))
                             CertificateHint(network)
                         }
-                        Switch(current, { on -> if (on) connect(network.id) else model.disconnect() })
+                        NetworkSwitch(network, current, connect, model::disconnect)
                     }
                 }
             }
@@ -147,17 +169,19 @@ fun NetworkScreen(model: MainViewModel, network: Summary, connect: (String) -> U
                 ListItem(
                     headlineContent = { Text(healthText(if (current) connection.health else Health.OFF)) },
                     trailingContent = {
-                        Switch(current, { on -> if (on) connect(network.id) else model.disconnect() })
+                        NetworkSwitch(network, current, connect, model::disconnect)
                     },
                 )
                 Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+                    connection.problem?.takeIf { it.id == network.id }?.let { ErrorText(it.text) }
                     CertificateHint(network)
                     if (network.allTraffic) {
                         Text(stringResource(R.string.all_traffic))
                         Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
-                        if (!network.ownDns) Text(stringResource(R.string.names_outside))
                     }
-                    if (network.ownDns) Text(stringResource(R.string.own_dns))
+                    Text(stringResource(R.string.carries, network.routes.joinToString()))
+                    if (network.dnsServers.isNotEmpty()) Text(stringResource(R.string.own_dns, network.dnsServers.joinToString()))
+                    DnsWarning(network.allTraffic, network.dnsServers, network.routes.mapNotNull(Prefix::parse))
                 }
             }
             if (current) {
@@ -181,7 +205,7 @@ fun NetworkScreen(model: MainViewModel, network: Summary, connect: (String) -> U
                         try {
                             context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
                         } catch (e: ActivityNotFoundException) {
-                            // Some devices have no such page.
+                            Toast.makeText(context, R.string.no_settings, Toast.LENGTH_LONG).show()
                         }
                     },
                 )
@@ -191,15 +215,45 @@ fun NetworkScreen(model: MainViewModel, network: Summary, connect: (String) -> U
             }
         }
     }
-    if (deleting) AlertDialog(
-        onDismissRequest = { deleting = false },
-        title = { Text(stringResource(R.string.delete_question)) },
-        text = { Text(stringResource(R.string.delete_hint)) },
-        confirmButton = {
-            TextButton({ deleting = false; model.delete(network); back() }) { Text(stringResource(R.string.delete)) }
-        },
-        dismissButton = { TextButton({ deleting = false }) { Text(stringResource(R.string.cancel)) } },
-    )
+    if (deleting) Question(R.string.delete_question, R.string.delete_hint, R.string.delete) { yes ->
+        deleting = false
+        if (yes) {
+            model.delete(network)
+            back()
+        }
+    }
+}
+
+@Composable
+private fun NetworkSwitch(network: Summary, on: Boolean, connect: (String) -> Unit, disconnect: () -> Unit) =
+    Switch(on, { if (it) connect(network.id) else disconnect() }, Modifier.semantics { contentDescription = network.name })
+
+@Composable
+fun ErrorText(text: String) =
+    Text(text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+
+/** Warns if names are looked up outside the VPN although the user may not expect it. */
+@Composable
+fun DnsWarning(allTraffic: Boolean, servers: List<String>, routes: List<Prefix>) {
+    val outside = uncovered(servers, routes)
+    if (outside.isNotEmpty()) ErrorText(stringResource(R.string.dns_outside, outside.joinToString()))
+    if (allTraffic && servers.isEmpty()) ErrorText(stringResource(R.string.names_outside))
+}
+
+@Composable
+private fun Question(@StringRes title: Int, @StringRes text: Int, @StringRes yes: Int, answer: (Boolean) -> Unit) = AlertDialog(
+    onDismissRequest = { answer(false) },
+    title = { Text(stringResource(title)) },
+    text = { Text(stringResource(text)) },
+    confirmButton = { TextButton({ answer(true) }) { Text(stringResource(yes)) } },
+    dismissButton = { TextButton({ answer(false) }) { Text(stringResource(R.string.cancel)) } },
+)
+
+/** A point in time as the user knows dates. */
+fun localDate(time: String): String = try {
+    DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.parse(time))
+} catch (e: DateTimeException) {
+    time
 }
 
 @Composable
@@ -209,7 +263,7 @@ private fun CertificateHint(network: Summary) {
         Expiry.EXPIRED -> R.string.certificate_expired
         else -> return
     }
-    Text(stringResource(text, network.notAfter.take(10)), color = MaterialTheme.colorScheme.error)
+    Text(stringResource(text, localDate(network.notAfter)), color = MaterialTheme.colorScheme.error)
 }
 
 @Composable
@@ -221,8 +275,9 @@ private fun PeerItem(peer: Peer) {
     val path = stringResource(
         when {
             peer.pending -> R.string.peer_pending
-            peer.remote == null && peer.relayed -> R.string.peer_relayed
-            else -> R.string.peer_direct
+            peer.remote != null -> R.string.peer_direct
+            peer.relayed -> R.string.peer_relayed
+            else -> R.string.peer_unknown
         }
     )
     val kind = if (peer.lighthouse) stringResource(R.string.peer_lighthouse) + ", " else ""
@@ -234,7 +289,7 @@ private fun PeerItem(peer: Peer) {
 }
 
 @Composable
-fun AppsScreen(network: Summary, change: (Set<String>) -> Unit, back: () -> Unit) {
+fun AppsScreen(network: Summary, change: (String, Boolean) -> Unit, back: () -> Unit) {
     val packages = LocalContext.current.packageManager
     val own = LocalContext.current.packageName
     val apps by produceState(emptyList<Pair<String, String>>()) {
@@ -246,14 +301,14 @@ fun AppsScreen(network: Summary, change: (Set<String>) -> Unit, back: () -> Unit
     }
     Page(stringResource(R.string.excluded_apps), back) { inner ->
         LazyColumn(Modifier.fillMaxSize().padding(inner)) {
+            item { Text(stringResource(R.string.excluded_apps_hint), Modifier.padding(16.dp)) }
             items(apps, key = { it.first }) { (id, label) ->
                 val excluded = id in network.excludedApps
-                val toggle = { change(if (excluded) network.excludedApps - id else network.excludedApps + id) }
                 ListItem(
                     headlineContent = { Text(label) },
                     supportingContent = { Text(id) },
-                    trailingContent = { Checkbox(excluded, { toggle() }) },
-                    modifier = Modifier.clickable(onClick = toggle),
+                    trailingContent = { Checkbox(excluded, null) },
+                    modifier = Modifier.toggleable(excluded, role = Role.Checkbox) { change(id, it) },
                 )
             }
         }
@@ -272,7 +327,7 @@ fun LogScreen(model: MainViewModel, back: () -> Unit) {
             delay(2000)
         }
     }
-    if (sharing) ShareQuestion { yes ->
+    if (sharing) Question(R.string.log_share_question, R.string.log_share_hint, R.string.share) { yes ->
         sharing = false
         if (yes) {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
@@ -283,26 +338,17 @@ fun LogScreen(model: MainViewModel, back: () -> Unit) {
         TextButton({ sharing = true }, enabled = text.isNotEmpty()) { Text(stringResource(R.string.share)) }
         TextButton({ scope.launch { model.clearLog(); text = "" } }) { Text(stringResource(R.string.clear)) }
     }) { inner ->
-        Column(Modifier.fillMaxSize().padding(inner).padding(16.dp).verticalScroll(rememberScrollState())) {
+        val scroll = rememberScrollState()
+        LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+        Column(Modifier.fillMaxSize().padding(inner).padding(16.dp).verticalScroll(scroll)) {
             Text(stringResource(R.string.version, model.version), style = MaterialTheme.typography.bodySmall)
-            SelectionContainer(Modifier.horizontalScroll(rememberScrollState())) {
-                Text(
-                    text.ifEmpty { stringResource(R.string.log_empty) },
-                    fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            Text(
+                text.ifEmpty { stringResource(R.string.log_empty) }, Modifier.horizontalScroll(rememberScrollState()),
+                fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }
-
-@Composable
-private fun ShareQuestion(answer: (Boolean) -> Unit) = AlertDialog(
-    onDismissRequest = { answer(false) },
-    title = { Text(stringResource(R.string.log_share_question)) },
-    text = { Text(stringResource(R.string.log_share_hint)) },
-    confirmButton = { TextButton({ answer(true) }) { Text(stringResource(R.string.share)) } },
-    dismissButton = { TextButton({ answer(false) }) { Text(stringResource(R.string.cancel)) } },
-)
 
 /** Keeps a screen with secrets out of screenshots and the list of recent apps. */
 @Composable

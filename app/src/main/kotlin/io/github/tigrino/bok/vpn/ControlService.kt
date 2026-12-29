@@ -6,11 +6,9 @@ import android.os.IBinder
 
 class ControlService : Service() {
     private val binder = object : IControl.Stub() {
-        override fun status() = Node.core.status()
-        override fun lastError() = Node.lastError
+        override fun status() = if (Node.starting) """{"state":"starting"}""" else Node.core.status()
         override fun currentId() = Node.currentId
         override fun version() = Node.core.version()
-        override fun disconnect() = BokVpnService.disconnect()
     }
 
     override fun onBind(intent: Intent): IBinder = binder

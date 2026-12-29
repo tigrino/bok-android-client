@@ -2,7 +2,6 @@ package io.github.tigrino.bok.data
 
 import android.content.Context
 import android.provider.Settings
-import android.util.AtomicFile
 import java.io.File
 import java.io.IOException
 import org.json.JSONArray
@@ -15,18 +14,23 @@ import org.json.JSONObject
  * has gone, that process has crashed. It is valid until the device restarts.
  */
 class Wish(private val context: Context) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "wish"))
+    private val file = File(context.noBackupFilesDir, "wish")
 
     val id: String? get() = read()?.optString("id")?.takeIf { it.isNotEmpty() }
 
-    fun set(id: String) {
+    /** The instance of the service that has written the wish. */
+    val owner: String? get() = read()?.optString("owner")
+
+    fun set(id: String, owner: String = "") {
         // Restarts of the same network keep counting, otherwise a crash at every start
         // would never reach the limit.
         val old = read()?.takeIf { it.optString("id") == id }
-        write(id, old.times())
+        write(id, owner, old.times())
     }
 
-    fun clear() = file.delete()
+    fun clear() {
+        file.delete()
+    }
 
     /**
      * Call it after a crash. Returns how long to wait before the next attempt in milliseconds,
@@ -35,20 +39,20 @@ class Wish(private val context: Context) {
     fun nextAttempt(now: Long): Long? {
         val old = read() ?: return null
         val delay = restartDelay(old.times(), now)
-        if (delay == null) clear() else write(old.getString("id"), old.times() + now)
+        if (delay == null) clear() else write(old.getString("id"), old.optString("owner"), old.times() + now)
         return delay
     }
 
     private fun read(): JSONObject? = try {
-        JSONObject(file.readFully().decodeToString()).takeIf { it.optInt("boot", -1) == boot() }
+        JSONObject(file.readText()).takeIf { it.optInt("boot", -1) == boot() }
     } catch (e: IOException) {
         null
     } catch (e: JSONException) {
         null
     }
 
-    private fun write(id: String, times: List<Long>) {
-        val data = JSONObject().put("id", id).put("boot", boot()).put("crashes", JSONArray(times))
+    private fun write(id: String, owner: String, times: List<Long>) {
+        val data = JSONObject().put("id", id).put("owner", owner).put("boot", boot()).put("crashes", JSONArray(times))
         file.replace(data.toString().encodeToByteArray())
     }
 

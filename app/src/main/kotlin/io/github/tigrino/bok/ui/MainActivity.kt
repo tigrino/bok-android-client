@@ -5,6 +5,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.tigrino.bok.R
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -30,7 +32,11 @@ class MainActivity : ComponentActivity() {
     private var wanted: String? = null
 
     private val confirmVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == RESULT_OK) wanted?.let(model::connect)
+        if (it.resultCode == RESULT_OK) {
+            wanted?.let(model::connect)
+        } else {
+            Toast.makeText(this, R.string.error_not_confirmed, Toast.LENGTH_LONG).show()
+        }
         wanted = null
     }
 
@@ -69,7 +75,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(if (isSystemInDarkTheme()) darkColors else lightColors) {
                 // home, import, log, network:ID or apps:ID
                 var place by rememberSaveable { mutableStateOf("home") }
-                val network = model.listing.networks.find { it.id == place.substringAfter(':', "") }
+                val network = model.listing?.networks?.find { it.id == place.substringAfter(':', "") }
                 fun back() {
                     if (place == "import") model.discardImport()
                     place = if (place.startsWith("apps:")) "network:" + place.substringAfter(':') else "home"
@@ -81,7 +87,7 @@ class MainActivity : ComponentActivity() {
                     place.startsWith("network:") && network != null ->
                         NetworkScreen(model, network, ::connect, { place = "apps:" + network.id }, ::back)
                     place.startsWith("apps:") && network != null ->
-                        AppsScreen(network, { model.excludeApps(network.id, it) }, ::back)
+                        AppsScreen(network, { app, excluded -> model.excludeApp(network.id, app, excluded) }, ::back)
                     else -> HomeScreen(model, ::connect) { place = it }
                 }
             }

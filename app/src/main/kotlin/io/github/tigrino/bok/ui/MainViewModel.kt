@@ -9,6 +9,7 @@ import android.net.ConnectivityManager
 import android.os.IBinder
 import android.os.RemoteException
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,10 +21,14 @@ import io.github.tigrino.bok.core.Health
 import io.github.tigrino.bok.core.HealthTracker
 import io.github.tigrino.bok.core.NodeStatus
 import io.github.tigrino.bok.core.isFullTunnel
+import io.github.tigrino.bok.core.mtuTooSmall
+import io.github.tigrino.bok.core.tunRoutes
+import io.github.tigrino.bok.data.KeyMissingException
+import io.github.tigrino.bok.data.LastError
 import io.github.tigrino.bok.data.Listing
-import io.github.tigrino.bok.data.Loaded
 import io.github.tigrino.bok.data.Network
 import io.github.tigrino.bok.data.NetworkStore
+import io.github.tigrino.bok.data.Problem
 import io.github.tigrino.bok.data.Summary
 import io.github.tigrino.bok.vpn.BokVpnService
 import io.github.tigrino.bok.vpn.CheckService
@@ -31,19 +36,24 @@ import io.github.tigrino.bok.vpn.ControlService
 import io.github.tigrino.bok.vpn.ICheck
 import io.github.tigrino.bok.vpn.IControl
 import io.github.tigrino.bok.vpn.LogFile
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONException
+import org.json.JSONObject
 
 /** What the screens show about the VPN. */
 data class Connection(
     val id: String? = null,
     val health: Health = Health.OFF,
     val status: NodeStatus = NodeStatus.STOPPED,
-    val error: String? = null,
+    val problem: Problem? = null,
 )
 
 /** The input of the import page. It is never saved by Android, because it contains secrets. */
@@ -73,7 +83,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val log = LogFile(app)
     private val tracker = HealthTracker()
 
-    var listing by mutableStateOf(Listing(emptyList(), 0, 0))
+    /** Null until the networks have been read. */
+    var listing by mutableStateOf<Listing?>(null)
         private set
     var connection by mutableStateOf(Connection())
         private set
@@ -87,6 +98,18 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     var dnsConfirmed by mutableStateOf(false)
     var version by mutableStateOf("")
         private set
+
+    private val lastError = LastError(app)
+
+    /** Changes of networks happen one after the other. */
+    private val changes = Mutex()
+
+    /** Increases with every use of a switch, so that an older answer is recognised. */
+    private var wishes = 0
+
+    /** The service needs a moment to start. Until then, this network is shown as connecting. */
+    private var expected: Connection? = null
+    private var expectedUntil = 0L
 
     private var control: IControl? = null
 
@@ -103,7 +126,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     init {
         app.bindService(Intent(app, ControlService::class.java), binding, Context.BIND_AUTO_CREATE)
-        reload()
     }
 
     override fun onCleared() = app.unbindService(binding)
@@ -114,6 +136,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Runs while the app is visible. */
     suspend fun watch() {
+        reload()
         while (true) {
             refresh()
             delay(1000)
@@ -122,23 +145,35 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private suspend fun refresh() {
         val c = control
-        val (id, status, error) = withContext(Dispatchers.IO) {
+        val asked = wishes
+        val (id, status, problem) = withContext(Dispatchers.IO) {
+            val problem = lastError.read()
             try {
-                if (c == null) null else Triple(c.currentId(), NodeStatus.parse(c.status()), c.lastError())
+                // Without an id, the node may still be busy stopping, which is of no interest.
+                val id = c?.currentId()
+                Triple(id, if (id == null) NodeStatus.STOPPED else NodeStatus.parse(c.status()), problem)
             } catch (e: RemoteException) {
-                null
+                Triple(null, NodeStatus.STOPPED, problem)
             }
-        } ?: Triple(null, NodeStatus.STOPPED, null)
+        }
+        if (asked != wishes) return
         // This app is outside its own VPN, so this is the network below it.
         val network = app.getSystemService(ConnectivityManager::class.java).activeNetwork?.networkHandle
         val health = tracker.update(status, network, SystemClock.elapsedRealtime())
-        // Before the node exists, only the service knows that it is on its way.
-        connection = Connection(id, if (id != null && health == Health.OFF) Health.CONNECTING else health, status, error)
+        val waiting = expected?.takeIf {
+            id == null && SystemClock.elapsedRealtime() < expectedUntil && (problem == null || problem == it.problem)
+        }
+        if (waiting == null) expected = null
+        // Between two steps of a start, the library can be without a node.
+        connection = waiting
+            ?: Connection(id, if (id != null && health == Health.OFF) Health.CONNECTING else health, status, problem)
         if (version.isEmpty() && c != null) {
             version = withContext(Dispatchers.IO) {
                 try {
-                    c.version()
+                    JSONObject(c.version()).run { "${optString("bok")} (Nebula ${optString("nebula")})" }
                 } catch (e: RemoteException) {
+                    ""
+                } catch (e: JSONException) {
                     ""
                 }
             }
@@ -146,23 +181,32 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** The caller has made sure that Android accepts this app as VPN. */
-    fun connect(id: String) = viewModelScope.launch {
-        withContext(Dispatchers.IO) { store.activeId = id }
+    fun connect(id: String) {
+        wishes++
+        connection = Connection(id, Health.CONNECTING, problem = connection.problem)
+        expected = connection
+        expectedUntil = SystemClock.elapsedRealtime() + START_MS
         BokVpnService.connect(app, id)
-        connection = Connection(id, Health.CONNECTING)
-    }
-
-    fun disconnect() = viewModelScope.launch {
-        withContext(Dispatchers.IO) { disconnectNow() }
-        refresh()
-    }
-
-    private fun disconnectNow() {
-        try {
-            control?.disconnect()
-        } catch (e: RemoteException) {
-            // The process has ended, and the VPN with it.
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                changes.withLock { store.activeId = id }
+            } catch (e: IOException) {
+                // Only always-on VPN needs it.
+            }
         }
+    }
+
+    /** Sent like a start, because Android keeps the order of both. */
+    fun disconnect() {
+        wishes++
+        expected = null
+        connection = Connection(problem = connection.problem)
+        app.startService(BokVpnService.disconnectIntent(app))
+    }
+
+    fun dismissProblem() = viewModelScope.launch {
+        withContext(Dispatchers.IO) { lastError.clear() }
+        connection = connection.copy(problem = null)
     }
 
     fun edit(next: ImportForm) {
@@ -178,7 +222,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val result = checkIsolated(input) ?: CheckResult.Invalid("internal", app.getString(R.string.check_crashed))
         checking = false
         // The input may have changed meanwhile, then the result means nothing.
-        if (form == input) checked = result
+        if (form == input) {
+            checked = if (result is CheckResult.Valid && mtuTooSmall(result)) {
+                CheckResult.Invalid("config", app.getString(R.string.mtu_too_small))
+            } else {
+                result
+            }
+        }
     }
 
     /** Returns null if the process of the check has ended or does not answer. */
@@ -204,6 +254,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                             CheckResult.parse(service.check(input.config, input.keys, input.pki))
                         } catch (e: RemoteException) {
                             null
+                        } catch (e: RuntimeException) {
+                            // Android passes some exceptions of the other process on.
+                            null
                         }
                     )
                 }
@@ -214,35 +267,51 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun saveImport(done: () -> Unit) {
+    /** Calls [done] with null, or with a text if it failed. The input is kept in this case. */
+    fun saveImport(done: (error: Int?) -> Unit) {
         val result = checked as? CheckResult.Valid ?: return
         val f = form
         val network = Network(
             NetworkStore.newId(), f.name.trim(), f.config, f.keys, f.pki,
             notAfter = result.notAfter, allTraffic = isFullTunnel(result.networks + result.routes),
-            ownDns = !result.dns?.servers.isNullOrEmpty(),
+            routes = tunRoutes(result.networks, result.routes).map { it.toString() },
+            dnsServers = result.dns?.servers.orEmpty(),
         )
-        discardImport()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { store.save(network) }
-            reload()
-            done()
+            val error = try {
+                withContext(Dispatchers.IO) { changes.withLock { store.save(network) } }
+                null
+            } catch (e: KeyMissingException) {
+                R.string.error_key_missing
+            } catch (e: IOException) {
+                R.string.error_not_saved
+            }
+            if (error == null) {
+                discardImport()
+                reload()
+            }
+            done(error)
         }
     }
 
     fun discardImport() = edit(ImportForm())
 
-    fun excludeApps(id: String, apps: Set<String>) = viewModelScope.launch {
-        withContext(Dispatchers.IO) {
-            (store.load(id) as? Loaded.Found)?.let { store.save(it.network.withExcludedApps(apps)) }
-        }
-        reload()
+    fun excludeApp(id: String, app: String, excluded: Boolean) = change {
+        store.change(id) { it.withExcludedApps(if (excluded) it.excludedApps + app else it.excludedApps - app) }
     }
 
-    fun delete(network: Summary) = viewModelScope.launch {
-        withContext(Dispatchers.IO) {
-            if (connection.id == network.id) disconnectNow()
-            store.delete(network.id)
+    fun delete(network: Summary) {
+        if (connection.id == network.id) disconnect()
+        change { store.delete(network.id) }
+    }
+
+    fun removeLost() = change { store.deleteLost() }
+
+    private fun change(action: () -> Unit) = viewModelScope.launch {
+        try {
+            withContext(Dispatchers.IO) { changes.withLock { action() } }
+        } catch (e: IOException) {
+            Toast.makeText(app, R.string.error_storage, Toast.LENGTH_LONG).show()
         }
         reload()
     }
@@ -253,5 +322,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val CHECK_TIMEOUT_MS = 20_000L
+        const val START_MS = 5_000L
     }
 }
