@@ -5,8 +5,8 @@ one. Bok is [Nebula](https://github.com/slackhq/nebula) with a disguise: the pac
 nodes exchange look like random data, so that filters which search for known VPN protocols
 find nothing to recognise.
 
-> **Status:** early development. There is no working app yet. This page describes what is
-> being built.
+> **Status:** early development. The app can be built and operated, but it contains a stand-in
+> instead of the Bok library and carries no traffic. No release has been published.
 
 ## What it will do
 
@@ -34,20 +34,25 @@ network that you or somebody you know runs. There is no central service.
 
 The wire format, the encryption and the replay protection are those of Bok. The app contains
 no second implementation of them. The library runs in the process of the VPN service, so that
-a crash there does not end the screens.
+a crash there does not end the screens. Imported configurations are checked in another,
+isolated process without network access.
+
+[doc/DESIGN.md](doc/DESIGN.md) describes the app in detail, including the threats it
+considers, the known gaps and the remaining risks.
 
 ## Joining a network
 
 This is the planned procedure:
 
-1. The phone creates its keys and shows a *request*, as a QR code or a text. It contains no
-   secrets.
-2. The administrator of the network reads the request on a computer, compares a short code
-   with the one on the phone and signs the certificate. The result is a *reply*, encrypted for
-   this phone.
-3. The phone reads the reply, shows the name of the network and connects.
+1. The phone creates its keys and shows a *request*, as a QR code or a text, and a short code.
+   The request contains no secrets.
+2. The administrator of the network reads the request on a computer, types the code that the
+   user reads out, and signs the certificate. The result is a *reply*, encrypted for this phone,
+   and a code for the network.
+3. The phone reads the reply. The user types the code of the network, sees what the network will
+   carry, and connects.
 
-Existing configurations can be imported as well.
+Existing configurations can be imported as well. This already works.
 
 ## What it does not do
 
@@ -57,10 +62,22 @@ Existing configurations can be imported as well.
 - The clock of the phone must agree with the other nodes within two minutes. Automatic time
   is sufficient.
 
-## Building and installing
+## Building and testing
 
-There is nothing to build yet. The app is planned for Android 8.0 and newer and for
-distribution through [F-Droid](https://f-droid.org).
+You need JDK 17 or newer, Gradle 9.9.4, and the Android SDK with platform 36 and build tools
+36.0.0. The path to the SDK is taken from `ANDROID_HOME`.
+
+```
+gradle assembleDebug             # the app, in app/build/outputs/apk/debug/
+gradle testDebugUnitTest         # unit tests
+gradle lintDebug                 # static checks
+gradle connectedDebugAndroidTest # tests on a device or emulator
+python3 test/device/run.py SERIAL # tests of the installed app from outside, needs an emulator
+```
+
+The last two delete the data of the app on that device. Release builds are disabled until the
+Bok library is included. The app runs on Android 8.0 and newer. It is planned to be distributed
+through [F-Droid](https://f-droid.org).
 
 ## Contributing
 

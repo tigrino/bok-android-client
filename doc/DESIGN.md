@@ -49,7 +49,7 @@ accessibility service that the user has switched on. Section 12 lists the remain
 | `vpn.GuardService` | main | Restarts the VPN after a crash (section 6) |
 | `vpn.UpdateReceiver` | main | Restarts the VPN after an update of the app (section 6) |
 | `vpn.BokVpnService` | `:vpn` | Android's `VpnService`, runs the node |
-| `vpn.ControlService` | `:vpn` | Status and disconnection for the screens, AIDL interface `IControl` |
+| `vpn.ControlService` | `:vpn` | Status for the screens, AIDL interface `IControl` |
 | `vpn.CheckService` | `:check`, isolated | Checks an import, AIDL interface `ICheck` |
 
 Only `:vpn` and `:check` load the library. A crash of the library ends the process it happens in
@@ -148,6 +148,9 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
   characters, line breaks and invisible format characters become one space each, and texts are cut after 500
   characters. This applies to `error`, `warnings` and the names of devices. An answer longer than
   256 Ki characters is `Invalid` with the code `internal`.
+- `not_after` must be a time and the DNS servers addresses, which become canonical. Domains are cleaned
+  like texts. More than 100 networks, 1000 routes, 100 warnings, or 16 entries in a list of `dns` are
+  refused, because a hostile configuration could block the app with them.
 - `NodeStatus.parse` reads
 
   ```
@@ -289,9 +292,10 @@ fun uncovered(servers: List<String>, routes: List<Prefix>): List<String>   // se
   2000::/3, the range of all public IPv6 addresses. Overlapping routes count once. This recognises a
   default route in any number of parts and "everything except private networks", but neither half of
   IPv4 nor the private range fc00::/7. `::/1` counts, because it contains 2000::/3 completely.
-- `isFullTunnel` of a result and `tunRoutes` apply this to `routes` and to those entries of `networks`
-  that are larger than a /8. A usual network of the VPN itself must not turn one half into more than
-  half, but a configuration must not be able to hide a part of its routes there either.
+- `isFullTunnel` of a result and `tunRoutes` apply this to `routes`, and also to the `networks` of a
+  family if they are larger than a /8 together. The usual networks of the VPN itself must not turn one
+  half into more than half, but a configuration must not be able to hide a part of its routes there
+  either.
 - `tunRoutes` returns the networks of `networks`, then those of `routes`, without host bits and
   duplicates. If exactly one of the two families is covered in this sense, the default route of the
   other one is added at the end, 0.0.0.0/0 or ::/0. The library drops what it cannot deliver. Without
@@ -351,7 +355,8 @@ The file `wish` contains the id of the network that is supposed to be connected.
 before every start and deleted whenever a connection ends on purpose or with an error. The VPN
 service binds `GuardService` in the main process with `BIND_AUTO_CREATE` and releases it only after
 the wish has been deleted. The wish also names the instance of the service that has written it, and a
-guard ignores wishes of other instances. When the VPN process is gone, Android destroys the guard. If the wish
+guard ignores wishes of other instances. It also does nothing if the user has given a newer command
+than the one in the wish, which Android delivers at that moment. When the VPN process is gone, Android destroys the guard. If the wish
 still exists then, the guard starts the VPN service again at once and passes the waiting time. The
 service shows "Reconnecting" in its notification and waits in the foreground, because Android may freeze a process in
 the background.
@@ -364,7 +369,7 @@ uses `activeId` instead.
 package io.github.tigrino.bok.data
 class Wish(context: Context) {
     val id: String?
-    fun set(id: String, owner: String = "")   // throws IOException
+    fun set(id: String, owner: String = "", command: Long = 0)   // throws IOException
     fun clear()
     fun nextAttempt(now: Long): Long?
 }
@@ -453,7 +458,7 @@ whenever the app becomes visible. Every switch and check box has a label for scr
     none of the routes covers is reached outside the VPN, and the page warns about that.
   - A warning, if a full tunnel sets no DNS servers: the names are then looked up in the network below.
 - *Save* is possible only for exactly the input that was checked, with all confirmations given. A
-  change of the input discards result and confirmations. The input is only discarded after it was stored.
+  change of the input or another check discards result and confirmations. The input is only discarded after it was stored.
 - The input is never written into Android's saved state. It is discarded when the page is left.
 - The page blocks screenshots and autofill. Private key and network keys are masked. The fields
   ask the keyboard not to learn. The page recommends files, because other apps may see the
@@ -494,7 +499,8 @@ The library creates a request with `bok_enroll_request` and opens the reply with
 The library and the service append to one file that stays on the device. It is emptied when it is
 larger than 1 MiB. This is checked at every start and every minute while connected. Emptying means
 cutting the file to length 0, because the library keeps it open. It contains no keys: the library
-filters its output, and the service writes no configuration and no text of an exception. It does
+filters its output, and the service writes neither a configuration nor the text of an error, only the
+code of a refused check. It does
 contain addresses, among them those of lighthouses, so the app warns before sharing it.
 
 ## 11. Tests

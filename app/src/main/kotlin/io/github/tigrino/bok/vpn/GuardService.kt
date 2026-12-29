@@ -33,12 +33,14 @@ class GuardService : Service() {
         val id = wish.id ?: return
         // Another instance of the VPN service has started meanwhile, with a guard of its own.
         if (wish.owner != owner) return
+        // The user has given another command since, which Android delivers now.
+        if (wish.command < BokVpnService.lastCommand) return
         val delay = try {
             wish.nextAttempt(System.currentTimeMillis())
         } catch (e: IOException) {
             null
         }
-        if (delay != null && BokVpnService.restart(this, id, delay)) return
+        if (delay != null && BokVpnService.restart(this, wish, id, delay)) return
         wish.clear()
         val text = getString(if (delay == null) R.string.crashed_repeatedly else R.string.crashed)
         LastError(this).write(Problem(id, text))

@@ -34,24 +34,28 @@ fun Prefix.network(): Prefix {
 /** The public IPv6 addresses. Whoever carries them carries all IPv6 traffic of the internet. */
 private val PUBLIC_V6 = Prefix("2000::", 3)
 
-/** Whether the routes cover more than half of the block [whole]. Overlapping routes count once. */
-private fun coverMost(routes: List<Prefix>, whole: Prefix): Boolean {
+/** How many addresses of the block [whole] the routes cover. Overlapping routes count once. */
+private fun covered(routes: List<Prefix>, whole: Prefix): BigInteger {
+    val bits = if (whole.isV6) 128 else 32
     val blocks = routes.filter { it.isV6 == whole.isV6 }.map { it.network() }.toSet()
     val lengths = blocks.map { it.length }.distinct()
     fun within(p: Prefix, length: Int) = Prefix(p.address, length).network()
-    if (lengths.any { it <= whole.length && within(whole, it) in blocks }) return true
-    // Exact numbers, because a double would lose small blocks.
-    val bits = if (whole.isV6) 128 else 32
-    val covered = blocks.filter { b ->
+    if (lengths.any { it <= whole.length && within(whole, it) in blocks }) return BigInteger.ONE.shiftLeft(bits - whole.length)
+    return blocks.filter { b ->
         b.length > whole.length && within(b, whole.length) == whole &&
             lengths.none { it < b.length && within(b, it) in blocks }
     }.sumOf { BigInteger.ONE.shiftLeft(bits - it.length) }
-    return covered > BigInteger.ONE.shiftLeft(bits - whole.length - 1)
 }
 
-private fun coversV4(routes: List<Prefix>) = coverMost(routes, Prefix("0.0.0.0", 0))
+private val ALL_V4 = Prefix("0.0.0.0", 0)
+private val ALL_V6 = Prefix("::", 0)
 
-private fun coversV6(routes: List<Prefix>) = coverMost(routes, PUBLIC_V6)
+private fun coversMost(routes: List<Prefix>, whole: Prefix): Boolean =
+    covered(routes, whole) > BigInteger.ONE.shiftLeft((if (whole.isV6) 127 else 31) - whole.length)
+
+private fun coversV4(routes: List<Prefix>) = coversMost(routes, ALL_V4)
+
+private fun coversV6(routes: List<Prefix>) = coversMost(routes, PUBLIC_V6)
 
 /** Whether the routes are meant to carry all traffic, in however many parts. */
 fun isFullTunnel(routes: List<Prefix>): Boolean = coversV4(routes) || coversV6(routes)
@@ -59,10 +63,15 @@ fun isFullTunnel(routes: List<Prefix>): Boolean = coversV4(routes) || coversV6(r
 fun isFullTunnel(result: CheckResult.Valid): Boolean = isFullTunnel(large(result.networks) + result.routes)
 
 /**
- * A usual network of the VPN itself must not turn half of all addresses into more than half. A very
- * large one counts, so that a configuration cannot hide a part of its routes there.
+ * The usual networks of the VPN itself must not turn half of all addresses into more than half. If
+ * those of a family are together larger than a /8, they count, so that a configuration cannot hide
+ * a part of its routes there.
  */
-private fun large(networks: List<Prefix>) = networks.filter { it.length < 8 }
+private fun large(networks: List<Prefix>): List<Prefix> = networks.filter { it.isV6 }.unlessSmall(ALL_V6) +
+    networks.filterNot { it.isV6 }.unlessSmall(ALL_V4)
+
+private fun List<Prefix>.unlessSmall(whole: Prefix): List<Prefix> =
+    if (covered(this, whole) > BigInteger.ONE.shiftLeft((if (whole.isV6) 128 else 32) - 8)) this else emptyList()
 
 /**
  * The routes of the tun device. If only one family has a full tunnel, the other one gets a
@@ -74,8 +83,8 @@ fun tunRoutes(networks: List<Prefix>, routes: List<Prefix>): List<Prefix> {
     val v4 = coversV4(carried)
     val v6 = coversV6(carried)
     return when {
-        v4 && !v6 -> all + Prefix("::", 0)
-        v6 && !v4 -> all + Prefix("0.0.0.0", 0)
+        v4 && !v6 -> all + ALL_V6
+        v6 && !v4 -> all + ALL_V4
         else -> all
     }
 }
@@ -91,6 +100,14 @@ fun mtuTooSmall(result: CheckResult.Valid): Boolean =
 fun uncovered(servers: List<String>, routes: List<Prefix>): List<String> = servers.filter { server ->
     val host = Prefix.parse(if (':' in server) "$server/128" else "$server/32")
     host == null || routes.none { it.isV6 == host.isV6 && Prefix(host.address, it.length).network() == it.network() }
+}
+
+/** What a network takes over on this device. Computed once, because it takes time for many routes. */
+class Takeover(result: CheckResult.Valid) {
+    val allTraffic = isFullTunnel(result)
+    val routes = tunRoutes(result.networks, result.routes)
+    val dnsServers = result.dns?.servers.orEmpty()
+    val dnsOutside = uncovered(dnsServers, routes)
 }
 
 // Not InetAddress: it accepts names and would look them up.

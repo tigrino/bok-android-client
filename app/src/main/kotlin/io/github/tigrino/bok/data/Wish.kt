@@ -21,11 +21,14 @@ class Wish(private val context: Context) {
     /** The instance of the service that has written the wish. */
     val owner: String? get() = read()?.optString("owner")
 
-    fun set(id: String, owner: String = "") {
+    /** When the user gave the command, in the time that [command] of the service uses. */
+    val command: Long get() = read()?.optLong("command") ?: 0
+
+    fun set(id: String, owner: String = "", command: Long = 0) {
         // Restarts of the same network keep counting, otherwise a crash at every start
         // would never reach the limit.
         val old = read()?.takeIf { it.optString("id") == id }
-        write(id, owner, old.times())
+        write(id, owner, command, old.times())
     }
 
     fun clear() {
@@ -39,7 +42,7 @@ class Wish(private val context: Context) {
     fun nextAttempt(now: Long): Long? {
         val old = read() ?: return null
         val delay = restartDelay(old.times(), now)
-        if (delay == null) clear() else write(old.getString("id"), old.optString("owner"), old.times() + now)
+        if (delay == null) clear() else write(old.getString("id"), old.optString("owner"), old.optLong("command"), old.times() + now)
         return delay
     }
 
@@ -51,8 +54,8 @@ class Wish(private val context: Context) {
         null
     }
 
-    private fun write(id: String, owner: String, times: List<Long>) {
-        val data = JSONObject().put("id", id).put("owner", owner).put("boot", boot()).put("crashes", JSONArray(times))
+    private fun write(id: String, owner: String, command: Long, times: List<Long>) {
+        val data = JSONObject().put("id", id).put("owner", owner).put("command", command).put("boot", boot()).put("crashes", JSONArray(times))
         file.replace(data.toString().encodeToByteArray())
     }
 

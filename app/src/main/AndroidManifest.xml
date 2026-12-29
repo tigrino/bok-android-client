@@ -50,7 +50,7 @@
             </intent-filter>
         </service>
 
-        <!-- Status and disconnection for the screens. -->
+        <!-- Status for the screens. -->
         <service
             android:name=".vpn.ControlService"
             android:exported="false"

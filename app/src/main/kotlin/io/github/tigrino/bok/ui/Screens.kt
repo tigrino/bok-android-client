@@ -181,7 +181,8 @@ fun NetworkScreen(model: MainViewModel, network: Summary, connect: (String) -> U
                     }
                     Text(stringResource(R.string.carries, network.routes.joinToString()))
                     if (network.dnsServers.isNotEmpty()) Text(stringResource(R.string.own_dns, network.dnsServers.joinToString()))
-                    DnsWarning(network.allTraffic, network.dnsServers, network.routes.mapNotNull(Prefix::parse))
+                    val outside = remember(network) { uncovered(network.dnsServers, network.routes.mapNotNull(Prefix::parse)) }
+                    DnsWarning(network.allTraffic && network.dnsServers.isEmpty(), outside)
                 }
             }
             if (current) {
@@ -234,10 +235,9 @@ fun ErrorText(text: String) =
 
 /** Warns if names are looked up outside the VPN although the user may not expect it. */
 @Composable
-fun DnsWarning(allTraffic: Boolean, servers: List<String>, routes: List<Prefix>) {
-    val outside = uncovered(servers, routes)
+fun DnsWarning(noServers: Boolean, outside: List<String>) {
     if (outside.isNotEmpty()) ErrorText(stringResource(R.string.dns_outside, outside.joinToString()))
-    if (allTraffic && servers.isEmpty()) ErrorText(stringResource(R.string.names_outside))
+    if (noServers) ErrorText(stringResource(R.string.names_outside))
 }
 
 @Composable

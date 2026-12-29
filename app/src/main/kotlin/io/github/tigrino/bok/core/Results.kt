@@ -1,5 +1,6 @@
 package io.github.tigrino.bok.core
 
+import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -32,20 +33,20 @@ sealed interface CheckResult {
             } else {
                 val certificate = o.getJSONObject("certificate")
                 Valid(
-                    networks = o.getJSONArray("networks").texts().map { it.toPrefix() }
+                    networks = o.getJSONArray("networks").limit(MAX_NETWORKS).texts().map { it.toPrefix() }
                         .ifEmpty { throw JSONException("no network") },
-                    routes = o.listOrNull("unsafe_routes").objects().map { it.text("route").toPrefix() },
+                    routes = o.listOrNull("unsafe_routes").limit(MAX_ROUTES).objects().map { it.text("route").toPrefix() },
                     mtu = (o.get("mtu") as? Int)?.takeIf { it > 0 } ?: throw JSONException("mtu is not a positive number"),
                     deviceName = clean(certificate.text("name")),
-                    notAfter = certificate.text("not_after"),
+                    notAfter = certificate.text("not_after").also(::requireTime),
                     dns = o.objectOrNull("dns")?.let {
                         Dns(
-                            it.listOrNull("servers").texts(),
-                            it.listOrNull("search_domains").texts(),
-                            it.listOrNull("match_domains").texts(),
+                            it.listOrNull("servers").limit(MAX_DNS).texts().map(::address),
+                            it.listOrNull("search_domains").limit(MAX_DNS).texts().map(::clean),
+                            it.listOrNull("match_domains").limit(MAX_DNS).texts().map(::clean),
                         )
                     },
-                    warnings = o.listOrNull("warnings").texts().map(::clean),
+                    warnings = o.listOrNull("warnings").limit(MAX_WARNINGS).texts().map(::clean),
                 )
             }
         } catch (e: JSONException) {
@@ -110,6 +111,23 @@ fun interfaceOf(version: String): Int? = try {
 
 private const val MAX_ANSWER = 256 shl 10
 private const val MAX_SHOWN = 500
+
+// Far more than real networks have. They keep a hostile configuration from blocking the app.
+private const val MAX_NETWORKS = 100
+private const val MAX_ROUTES = 1000
+private const val MAX_DNS = 16
+private const val MAX_WARNINGS = 100
+
+private fun JSONArray?.limit(most: Int): JSONArray? =
+    if (this != null && length() > most) throw JSONException("too many entries") else this
+
+private fun requireTime(text: String) {
+    if (expiry(text, Instant.EPOCH) == Expiry.UNKNOWN) throw JSONException("not a time")
+}
+
+/** An address of a server in canonical form. */
+private fun address(text: String): String =
+    (Prefix.parse("$text/128") ?: Prefix.parse("$text/32"))?.address ?: throw JSONException("not an address")
 
 /**
  * The library can quote a configuration that nobody trusts yet. Line breaks and invisible

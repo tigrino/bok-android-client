@@ -68,6 +68,7 @@
     <string name="open_file">Open file</string>
     <string name="open_file_for">Open file: %1$s</string>
     <string name="file_too_large">The file is too large</string>
+    <string name="no_file_app">This device has no app to select files. Paste the text instead.</string>
     <string name="file_unreadable">The file cannot be read</string>
     <string name="check">Check</string>
     <string name="checking">Checking</string>

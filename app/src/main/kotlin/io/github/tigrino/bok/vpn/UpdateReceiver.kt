@@ -14,7 +14,7 @@ class UpdateReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val wish = Wish(context)
         val id = wish.id ?: return
-        if (BokVpnService.restart(context, id, 0)) return
+        if (BokVpnService.restart(context, wish, id, 0)) return
         wish.clear()
         val text = context.getString(R.string.error_not_restarted)
         LastError(context).write(Problem(id, text))

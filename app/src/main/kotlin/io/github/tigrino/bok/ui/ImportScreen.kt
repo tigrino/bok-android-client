@@ -1,5 +1,6 @@
 package io.github.tigrino.bok.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
@@ -47,8 +48,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.tigrino.bok.R
 import io.github.tigrino.bok.core.CheckResult
-import io.github.tigrino.bok.core.isFullTunnel
-import io.github.tigrino.bok.core.tunRoutes
 import io.github.tigrino.bok.title
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -105,10 +104,10 @@ fun ImportScreen(model: MainViewModel, back: () -> Unit) {
                     val addresses = result.networks.joinToString { "${it.address}/${it.length}" }
                     Text(stringResource(R.string.check_summary, result.deviceName, addresses, localDate(result.notAfter)))
                     result.warnings.forEach { Text(it) }
-                    val routes = tunRoutes(result.networks, result.routes)
-                    Text(stringResource(R.string.carries, routes.joinToString()))
-                    val allTraffic = isFullTunnel(result)
-                    val servers = result.dns?.servers.orEmpty()
+                    val takeover = model.takeover ?: return@Column
+                    Text(stringResource(R.string.carries, takeover.routes.joinToString()))
+                    val allTraffic = takeover.allTraffic
+                    val servers = takeover.dnsServers
                     if (allTraffic) {
                         Confirmation(stringResource(R.string.all_traffic), model.trafficConfirmed) { model.trafficConfirmed = it }
                         Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
@@ -116,11 +115,11 @@ fun ImportScreen(model: MainViewModel, back: () -> Unit) {
                     if (servers.isNotEmpty()) {
                         Confirmation(stringResource(R.string.own_dns, servers.joinToString()), model.dnsConfirmed) { model.dnsConfirmed = it }
                     }
-                    DnsWarning(allTraffic, servers, routes)
+                    DnsWarning(allTraffic && servers.isEmpty(), takeover.dnsOutside)
                     val domains = result.dns?.searchDomains.orEmpty()
                     if (domains.isNotEmpty()) Text(stringResource(R.string.search_domains, domains.joinToString()))
                     val confirmed = (!allTraffic || model.trafficConfirmed) && (servers.isEmpty() || model.dnsConfirmed)
-                    Button({ model.saveImport { error -> if (error == null) back() else saveError = error } }, enabled = confirmed) { Text(stringResource(R.string.save)) }
+                    Button({ model.saveImport { error -> if (error == null) back() else saveError = error } }, enabled = confirmed && !model.saving) { Text(stringResource(R.string.save)) }
                     saveError?.let { ErrorText(stringResource(it)) }
                 }
             }
@@ -149,10 +148,18 @@ private fun FileField(@StringRes label: Int, value: String, secret: Boolean = fa
                 if (text == null) R.string.file_too_large else null
             } catch (e: IOException) {
                 R.string.file_unreadable
-            } catch (e: SecurityException) {
+            } catch (e: RuntimeException) {
+                // Whatever the app that offers the file throws.
                 R.string.file_unreadable
             }
             if (problem != null) Toast.makeText(context, problem, Toast.LENGTH_LONG).show()
+        }
+    }
+    val pick = {
+        try {
+            open.launch("*/*")
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(context, R.string.no_file_app, Toast.LENGTH_LONG).show()
         }
     }
     OutlinedTextField(
@@ -160,7 +167,7 @@ private fun FileField(@StringRes label: Int, value: String, secret: Boolean = fa
         label = { Text(stringResource(label)) },
         trailingIcon = {
             val description = stringResource(R.string.open_file_for, stringResource(label))
-            TextButton({ open.launch("*/*") }, Modifier.semantics { contentDescription = description }) {
+            TextButton(pick, Modifier.semantics { contentDescription = description }) {
                 Text(stringResource(R.string.open_file))
             }
         },

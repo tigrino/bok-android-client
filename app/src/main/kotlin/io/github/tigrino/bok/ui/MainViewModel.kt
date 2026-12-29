@@ -20,9 +20,8 @@ import io.github.tigrino.bok.core.CheckResult
 import io.github.tigrino.bok.core.Health
 import io.github.tigrino.bok.core.HealthTracker
 import io.github.tigrino.bok.core.NodeStatus
-import io.github.tigrino.bok.core.isFullTunnel
+import io.github.tigrino.bok.core.Takeover
 import io.github.tigrino.bok.core.mtuTooSmall
-import io.github.tigrino.bok.core.tunRoutes
 import io.github.tigrino.bok.data.KeyMissingException
 import io.github.tigrino.bok.data.LastError
 import io.github.tigrino.bok.data.Listing
@@ -94,6 +93,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var checking by mutableStateOf(false)
         private set
+    /** Belongs to a valid result in [checked]. */
+    var takeover by mutableStateOf<Takeover?>(null)
+        private set
+    var saving by mutableStateOf(false)
+        private set
     var trafficConfirmed by mutableStateOf(false)
     var dnsConfirmed by mutableStateOf(false)
     var version by mutableStateOf("")
@@ -104,12 +108,18 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Changes of networks happen one after the other. */
     private val changes = Mutex()
 
-    /** Increases with every use of a switch, so that an older answer is recognised. */
-    private var wishes = 0
+    /**
+     * The service needs a moment to receive a command. Until its answer differs from [before], or
+     * for a few seconds, [shown] is shown.
+     */
+    private class Command(val shown: Connection, val before: String?) {
+        val until = SystemClock.elapsedRealtime() + START_MS
+    }
 
-    /** The service needs a moment to start. Until then, this network is shown as connecting. */
-    private var expected: Connection? = null
-    private var expectedUntil = 0L
+    private var command: Command? = null
+
+    /** The network that the service named last. */
+    private var reportedId: String? = null
 
     private var control: IControl? = null
 
@@ -145,7 +155,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private suspend fun refresh() {
         val c = control
-        val asked = wishes
+        val asked = command
         val (id, status, problem) = withContext(Dispatchers.IO) {
             val problem = lastError.read()
             try {
@@ -156,16 +166,17 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 Triple(null, NodeStatus.STOPPED, problem)
             }
         }
-        if (asked != wishes) return
+        if (asked !== command) return
+        reportedId = id
         // This app is outside its own VPN, so this is the network below it.
         val network = app.getSystemService(ConnectivityManager::class.java).activeNetwork?.networkHandle
         val health = tracker.update(status, network, SystemClock.elapsedRealtime())
-        val waiting = expected?.takeIf {
-            id == null && SystemClock.elapsedRealtime() < expectedUntil && (problem == null || problem == it.problem)
+        val waiting = command?.takeIf {
+            id == it.before && SystemClock.elapsedRealtime() < it.until && (problem == null || problem == it.shown.problem)
         }
-        if (waiting == null) expected = null
+        if (waiting == null) command = null
         // Between two steps of a start, the library can be without a node.
-        connection = waiting
+        connection = waiting?.shown
             ?: Connection(id, if (id != null && health == Health.OFF) Health.CONNECTING else health, status, problem)
         if (version.isEmpty() && c != null) {
             version = withContext(Dispatchers.IO) {
@@ -182,27 +193,29 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** The caller has made sure that Android accepts this app as VPN. */
     fun connect(id: String) {
-        wishes++
-        connection = Connection(id, Health.CONNECTING, problem = connection.problem)
-        expected = connection
-        expectedUntil = SystemClock.elapsedRealtime() + START_MS
+        expect(Connection(id, Health.CONNECTING, problem = connection.problem))
         BokVpnService.connect(app, id)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 changes.withLock { store.activeId = id }
             } catch (e: IOException) {
-                // Only always-on VPN needs it.
+                // Always-on VPN would use the previous network.
+                withContext(Dispatchers.Main) { showStorageError() }
             }
         }
     }
 
-    /** Sent like a start, because Android keeps the order of both. */
     fun disconnect() {
-        wishes++
-        expected = null
-        connection = Connection(problem = connection.problem)
-        app.startService(BokVpnService.disconnectIntent(app))
+        expect(Connection(problem = connection.problem))
+        BokVpnService.disconnect(app)
     }
+
+    private fun expect(shown: Connection) {
+        command = Command(shown, reportedId)
+        connection = shown
+    }
+
+    private fun showStorageError() = Toast.makeText(app, R.string.error_storage, Toast.LENGTH_LONG).show()
 
     fun dismissProblem() = viewModelScope.launch {
         withContext(Dispatchers.IO) { lastError.clear() }
@@ -211,7 +224,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun edit(next: ImportForm) {
         form = next
-        checked = null
+        show(null, null)
+    }
+
+    /** Confirmations belong to one result. */
+    private fun show(result: CheckResult?, takeover: Takeover?) {
+        checked = result
+        this.takeover = takeover
         trafficConfirmed = false
         dnsConfirmed = false
     }
@@ -220,15 +239,12 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val input = form
         checking = true
         val result = checkIsolated(input) ?: CheckResult.Invalid("internal", app.getString(R.string.check_crashed))
+        val refused = withContext(Dispatchers.Default) { result is CheckResult.Valid && mtuTooSmall(result) }
+        val next = if (refused) CheckResult.Invalid("config", app.getString(R.string.mtu_too_small)) else result
+        val takeover = withContext(Dispatchers.Default) { (next as? CheckResult.Valid)?.let(::Takeover) }
         checking = false
         // The input may have changed meanwhile, then the result means nothing.
-        if (form == input) {
-            checked = if (result is CheckResult.Valid && mtuTooSmall(result)) {
-                CheckResult.Invalid("config", app.getString(R.string.mtu_too_small))
-            } else {
-                result
-            }
-        }
+        if (form == input) show(next, takeover)
     }
 
     /** Returns null if the process of the check has ended or does not answer. */
@@ -270,12 +286,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Calls [done] with null, or with a text if it failed. The input is kept in this case. */
     fun saveImport(done: (error: Int?) -> Unit) {
         val result = checked as? CheckResult.Valid ?: return
+        val takeover = takeover ?: return
+        if (saving) return
+        saving = true
         val f = form
         val network = Network(
             NetworkStore.newId(), f.name.trim(), f.config, f.keys, f.pki,
-            notAfter = result.notAfter, allTraffic = isFullTunnel(result),
-            routes = tunRoutes(result.networks, result.routes).map { it.toString() },
-            dnsServers = result.dns?.servers.orEmpty(),
+            notAfter = result.notAfter, allTraffic = takeover.allTraffic,
+            routes = takeover.routes.map { it.toString() }, dnsServers = takeover.dnsServers,
         )
         viewModelScope.launch {
             val error = try {
@@ -286,10 +304,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             } catch (e: IOException) {
                 R.string.error_not_saved
             }
-            if (error == null) {
-                discardImport()
-                reload()
-            }
+            saving = false
+            if (error == null) reload()
+            // The page may have been left and used for something else meanwhile.
+            if (form != f) return@launch
+            if (error == null) discardImport()
             done(error)
         }
     }
@@ -311,7 +330,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         try {
             withContext(Dispatchers.IO) { changes.withLock { action() } }
         } catch (e: IOException) {
-            Toast.makeText(app, R.string.error_storage, Toast.LENGTH_LONG).show()
+            showStorageError()
         }
         reload()
     }

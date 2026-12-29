@@ -76,7 +76,7 @@ class NetworkStore(context: Context) {
         return try {
             // Never creates the key: after a temporary error, that would destroy all networks.
             val key = storedKey() ?: return Loaded.Lost
-            if (data.size <= IV_LENGTH) return Loaded.Lost
+            if (data.size < IV_LENGTH + TAG_LENGTH) return Loaded.Lost
             Loaded.Found(Network.fromJson(id, decrypt(key, data, id).decodeToString()))
         } catch (e: AEADBadTagException) {
             Loaded.Lost
@@ -136,7 +136,7 @@ class NetworkStore(context: Context) {
 
     private fun decrypt(key: SecretKey, data: ByteArray, id: String): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 0, IV_LENGTH))
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(8 * TAG_LENGTH, data, 0, IV_LENGTH))
         cipher.updateAAD(id.encodeToByteArray())
         return cipher.doFinal(data, IV_LENGTH, data.size - IV_LENGTH)
     }
@@ -158,6 +158,7 @@ class NetworkStore(context: Context) {
         private const val ALIAS = "networks"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_LENGTH = 12
+        private const val TAG_LENGTH = 16
         private val LOCK = Any()
         private val ID = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 

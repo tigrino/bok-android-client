@@ -12,6 +12,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.system.OsConstants
 import io.github.tigrino.bok.R
 import io.github.tigrino.bok.core.CheckResult
@@ -119,7 +120,7 @@ class BokVpnService : VpnService() {
         }
         if (launching) stopper.execute(::stopNode) // Ends the start of the overtaken wish.
         try {
-            wish.set(id, owner)
+            wish.set(id, owner, intent?.getLongExtra(EXTRA_COMMAND, 0) ?: 0)
         } catch (e: IOException) {
             failed(number, id, getString(R.string.error_storage))
             return START_NOT_STICKY
@@ -139,7 +140,8 @@ class BokVpnService : VpnService() {
         if (overtaken(number)) return
         val error = try {
             tryConnect(id, number)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Everything, because the executor would swallow it and "Connecting" would never end.
             // Only the type: the text of an exception could quote a configuration.
             "${getString(R.string.error_internal)} (${e.javaClass.simpleName})"
         }
@@ -168,7 +170,11 @@ class BokVpnService : VpnService() {
             Loaded.Lost -> return getString(R.string.error_lost)
         }
         val checked = when (val r = CheckResult.parse(Node.core.check(network.config, network.keys, network.pki))) {
-            is CheckResult.Invalid -> return r.explain(this)
+            is CheckResult.Invalid -> {
+                // Only the code: the text can quote the configuration.
+                log.add("check: ${r.code}")
+                return r.explain(this)
+            }
             is CheckResult.Valid -> r
         }
         if (!confirmed(network, checked)) return getString(R.string.error_changed)
@@ -178,11 +184,19 @@ class BokVpnService : VpnService() {
             current = null // Its end is intended from now on.
         }
         // The new device replaces the old one, so that no traffic leaves in between.
-        val tun = try {
-            openTun(network.name, checked, network.excludedApps)
+        var tun: ParcelFileDescriptor? = null
+        try {
+            tun = openTun(network.name, checked, network.excludedApps)
         } finally {
-            stopper.submit(::stopNode).get()
-        } ?: return getString(R.string.error_taken_over)
+            try {
+                stopper.submit(::stopNode).get()
+            } catch (e: Exception) {
+                // The service has ended meanwhile.
+                tun?.close()
+                throw e
+            }
+        }
+        if (tun == null) return getString(R.string.error_taken_over)
         val error = tun.use { launch(network, it, number) ?: return null }
         if (error.isNotEmpty()) return error
         val run = Run(id, network.name)
@@ -265,7 +279,7 @@ class BokVpnService : VpnService() {
     private fun failed(number: Int, id: String?, error: String): Unit = synchronized(lock) {
         if (number != generation) return
         starting = false
-        log.add("start failed: $error")
+        log.add("start failed")
         val previous = current
         if (previous == null) {
             end(Problem(id, error))
@@ -273,10 +287,11 @@ class BokVpnService : VpnService() {
             lastError.write(Problem(id, error))
             Node.currentId = previous.id
             try {
-                wish.set(previous.id, owner)
+                wish.set(previous.id, owner, command())
                 showNotification(previous.name)
             } catch (e: IOException) {
-                // The node goes on, but would not be restarted after a crash.
+                // The node goes on, but is not restarted after a crash.
+                wish.clear()
             } catch (e: SecurityException) {
                 // Another VPN app has taken over, onRevoke follows.
             }
@@ -287,7 +302,7 @@ class BokVpnService : VpnService() {
     private fun ended(run: Run, reason: String?): Unit = synchronized(lock) {
         if (current !== run) return
         current = null
-        log.add(if (reason == null) "stopped" else "stopped: $reason")
+        log.add(if (reason == null) "stopped" else "stopped with an error")
         // If a start is in progress, it decides how this goes on.
         if (!starting) end(Problem(run.id, reason ?: getString(R.string.error_stopped)))
     }
@@ -354,24 +369,48 @@ class BokVpnService : VpnService() {
         private const val ACTION_DISCONNECT = "io.github.tigrino.bok.DISCONNECT"
         private const val EXTRA_ID = "id"
         private const val EXTRA_DELAY = "delay"
+        private const val EXTRA_COMMAND = "command"
+
+        /**
+         * The time of the last command of the user, in the process of the screens. The guard compares it
+         * with the wish: a newer command is on its way to the service and must not be overtaken.
+         */
+        @Volatile
+        var lastCommand = 0L
+            private set
+
+        private fun command() = SystemClock.elapsedRealtimeNanos()
 
         fun disconnectIntent(context: Context): Intent =
             Intent(context, BokVpnService::class.java).setAction(ACTION_DISCONNECT)
+
+        /** Sent like a start, because Android keeps the order of both. */
+        fun disconnect(context: Context) {
+            lastCommand = command()
+            context.startService(disconnectIntent(context))
+        }
+
+        /** The user wants this network. */
+        fun connect(context: Context, id: String) {
+            lastCommand = command()
+            start(context, id, 0, lastCommand)
+        }
 
         /**
          * Starts the VPN without the user, if Android allows it and the app is still confirmed as
          * VPN. Returns whether that was the case.
          */
-        fun restart(context: Context, id: String, delay: Long): Boolean = try {
-            (prepare(context) == null).also { if (it) connect(context, id, delay) }
+        fun restart(context: Context, wish: Wish, id: String, delay: Long): Boolean = try {
+            (prepare(context) == null).also { if (it) start(context, id, delay, wish.command) }
         } catch (e: IllegalStateException) {
             false
         }
 
         /** Waits [delay] milliseconds in the service before it connects. */
-        fun connect(context: Context, id: String, delay: Long = 0) {
+        private fun start(context: Context, id: String, delay: Long, command: Long) {
             context.startForegroundService(
-                Intent(context, BokVpnService::class.java).putExtra(EXTRA_ID, id).putExtra(EXTRA_DELAY, delay)
+                Intent(context, BokVpnService::class.java)
+                    .putExtra(EXTRA_ID, id).putExtra(EXTRA_DELAY, delay).putExtra(EXTRA_COMMAND, command)
             )
         }
     }
