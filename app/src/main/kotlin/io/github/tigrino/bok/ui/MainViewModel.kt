@@ -128,13 +128,20 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             control = IControl.Stub.asInterface(service)
         }
 
-        // The process of the VPN has ended. Android binds again when it is back.
+        // The process of the VPN has ended. Android would connect again by itself, but after several
+        // crashes only after minutes. The screens would show "Off" meanwhile, although the VPN runs.
         override fun onServiceDisconnected(name: ComponentName) {
             control = null
+            app.unbindService(this)
+            bind()
         }
     }
 
     init {
+        bind()
+    }
+
+    private fun bind() {
         app.bindService(Intent(app, ControlService::class.java), binding, Context.BIND_AUTO_CREATE)
     }
 

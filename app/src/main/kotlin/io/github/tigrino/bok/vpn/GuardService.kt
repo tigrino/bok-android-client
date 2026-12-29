@@ -4,7 +4,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.Binder
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import androidx.annotation.StringRes
 import io.github.tigrino.bok.R
 import io.github.tigrino.bok.data.LastError
 import io.github.tigrino.bok.data.Problem
@@ -40,15 +43,42 @@ class GuardService : Service() {
         } catch (e: IOException) {
             null
         }
-        if (delay != null && BokVpnService.restart(this, wish, id, delay)) return
-        wish.clear()
-        val text = getString(if (delay == null) R.string.crashed_repeatedly else R.string.crashed)
-        LastError(this).write(Problem(id, text))
-        Notifications(this).ended(text)
+        if (delay == null) {
+            giveUp(applicationContext, id, R.string.crashed_repeatedly)
+        } else {
+            restart(applicationContext, id, delay, ATTEMPTS)
+        }
     }
 
     companion object {
         private const val EXTRA_OWNER = "owner"
+        private const val ATTEMPTS = 5
+        private const val CHECK_AFTER_MS = 3_000L
+
+        /**
+         * Android can accept a start and lose it, if the process has died while the tunnel was being
+         * created. The new service writes the wish again under its own name, so an unchanged wish
+         * shows that it has not started.
+         */
+        private fun restart(context: Context, id: String, delay: Long, attempts: Int) {
+            val wish = Wish(context)
+            val owner = wish.owner
+            if (attempts == 0 || !BokVpnService.restart(context, wish, id, delay)) {
+                giveUp(context, id, R.string.crashed)
+                return
+            }
+            Handler(Looper.getMainLooper()).postDelayed({
+                val lost = wish.id == id && wish.owner == owner && wish.command >= BokVpnService.lastCommand
+                if (lost) restart(context, id, delay, attempts - 1)
+            }, CHECK_AFTER_MS)
+        }
+
+        private fun giveUp(context: Context, id: String, @StringRes reason: Int) {
+            Wish(context).clear()
+            val text = context.getString(reason)
+            LastError(context).write(Problem(id, text))
+            Notifications(context).ended(text)
+        }
 
         fun intent(context: Context, owner: String): Intent =
             Intent(context, GuardService::class.java).putExtra(EXTRA_OWNER, owner)

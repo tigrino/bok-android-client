@@ -35,7 +35,7 @@
     <string name="certificate_expired">The certificate has expired on %1$s. Ask your administrator for a new one.</string>
 
     <string name="ended">The VPN has ended: %1$s</string>
-    <string name="crashed">It has crashed, and Android did not allow a restart</string>
+    <string name="crashed">It has crashed and could not be started again</string>
     <string name="crashed_repeatedly">It has crashed repeatedly</string>
     <string name="lock_screen_active">VPN is active</string>
     <string name="lock_screen_ended">VPN has ended</string>

@@ -361,6 +361,11 @@ still exists then, the guard starts the VPN service again at once and passes the
 service shows "Reconnecting" in its notification and waits in the foreground, because Android may freeze a process in
 the background.
 
+Android can accept this start and lose it, if the process has died while the tunnel was being
+created. The guard therefore looks at the wish three seconds later. The new service writes it again
+under its own name before anything else, so an unchanged wish means that it has not started. The
+guard then repeats the start, five times at most.
+
 After an update of the app, `UpdateReceiver` starts the VPN again if a wish exists. This does not
 count as a crash. A wish from before a restart of the device is not valid any more, always-on VPN
 uses `activeId` instead.
@@ -385,7 +390,11 @@ fun restartDelay(crashes: List<Long>, now: Long): Long?
 - After `clear`, all crashes are forgotten.
 - `set` with the same id keeps the stored crashes, with another id it starts at 0.
 - If the VPN is not started again, a notification tells the user. It says whether the limit was reached or
-  Android has refused the start.
+  the start has failed.
+
+After a crash, Android restores the connection of the screens to `ControlService` later with every
+crash, up to minutes. The screens therefore connect again themselves at once. Otherwise they would
+show "Off" while the VPN runs.
 
 ## 7. What the user is told
 
