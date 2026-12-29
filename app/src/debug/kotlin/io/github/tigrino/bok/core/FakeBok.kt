@@ -8,7 +8,7 @@ import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
 
 // MOCK-UP. Stands in for the Bok library, which is not included yet. It carries no traffic.
-// Lines of the configuration that begin with # control it, see test/device/README.md.
+// Lines of the configuration that begin with # control it, see test/device/run.py.
 // TODO: replace it by the JNI layer and delete this file when the library is included.
 fun createBok(): BokCore = FakeBok()
 

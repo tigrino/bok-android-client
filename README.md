@@ -75,6 +75,10 @@ gradle connectedDebugAndroidTest # tests on a device or emulator
 python3 test/device/run.py SERIAL # tests of the installed app from outside, needs an emulator
 ```
 
+After a change of a library, record the checksums again with
+`gradle --write-verification-metadata sha256` and the first three commands, and look at the
+difference.
+
 The last two delete the data of the app on that device. Release builds are disabled until the
 Bok library is included. The app runs on Android 8.0 and newer. It is planned to be distributed
 through [F-Droid](https://f-droid.org).

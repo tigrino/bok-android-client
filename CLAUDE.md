@@ -18,9 +18,9 @@ removes a file or section.
 | `app/src/main/kotlin/io/github/tigrino/bok/ui/` | Screens |
 | `app/src/main/res/` | Texts, icons, theme, backup rules |
 | `app/src/debug/` | Stand-in for the library, to be removed when the library is included |
-| `app/src/test/`, `app/src/androidTest/` | Unit tests, tests on a device |
+| `app/src/test/`, `app/src/androidTest/` | Unit tests, tests inside the app on a device. Written from `doc/DESIGN.md`, not from the code |
 | `test/device/` | Tests of the installed app from outside, through adb |
-| `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/` | Build settings, versions of tools and libraries |
+| `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/` | Build settings, versions and checksums of tools and libraries |
 | `CLAUDE.md` | This map |
 | `LICENSE` | MIT licence |
 | `.gitignore` | Excludes local files, signing keys, key material, captures, logs and build output |
