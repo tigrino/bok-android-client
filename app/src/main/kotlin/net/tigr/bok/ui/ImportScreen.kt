@@ -121,8 +121,7 @@ fun CheckedResult(checked: Checked, confirm: Boolean = true) {
         stringResource(R.string.check_ok), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         style = MaterialTheme.typography.titleMedium,
     )
-    val addresses = result.networks.joinToString { "${it.address}/${it.length}" }
-    Text(stringResource(R.string.check_summary, result.deviceName, addresses, localDate(result.notAfter)))
+    Text(stringResource(R.string.check_summary, result.deviceName, result.addresses.joinToString(), localDate(result.notAfter)))
     result.warnings.forEach { Text(it) }
     val takeover = checked.takeover ?: return
     Text(stringResource(R.string.carries, takeover.routes.joinToString()))
@@ -142,7 +141,11 @@ fun CheckedResult(checked: Checked, confirm: Boolean = true) {
 
 @Composable
 private fun Statement(confirm: Boolean, text: String, checked: Boolean, change: (Boolean) -> Unit) =
-    if (!confirm) Text(text, style = MaterialTheme.typography.titleSmall) else Row(Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = change), verticalAlignment = Alignment.CenterVertically) {
+    if (confirm) Confirmation(text, checked, change) else Text(text, style = MaterialTheme.typography.titleSmall)
+
+@Composable
+fun Confirmation(text: String, checked: Boolean, change: (Boolean) -> Unit) =
+    Row(Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = change), verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, null, Modifier.padding(12.dp))
         Text(text)
     }

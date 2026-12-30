@@ -25,12 +25,14 @@ class Network(
     val renewedBy: String? = null,
     /** The name in the certificate, null for networks that were stored before this field existed. */
     val deviceName: String? = null,
+    /** The VPN addresses in the certificate with their length, null like [deviceName]. */
+    val addresses: List<String>? = null,
 ) {
     /** The CA certificates in [pki], or null if only [config] has them. */
     val ca: String? get() = pki?.let { JSONObject(it).optString("ca") }?.takeIf { it.isNotBlank() }
 
     fun withExcludedApps(apps: Set<String>) =
-        Network(id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, apps, created, renewedBy, deviceName)
+        Network(id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, apps, created, renewedBy, deviceName, addresses)
 
     fun summary() = Summary(id, name, notAfter, allTraffic, routes, dnsServers, excludedApps)
 
@@ -47,6 +49,7 @@ class Network(
         .put("created", created ?: JSONObject.NULL)
         .put("renewed_by", renewedBy ?: JSONObject.NULL)
         .put("device_name", deviceName ?: JSONObject.NULL)
+        .put("addresses", addresses?.let { JSONArray(it) } ?: JSONObject.NULL)
         .toString()
 
     // No secrets in logs or messages.
@@ -71,6 +74,7 @@ class Network(
                 created = textOrNull("created"),
                 renewedBy = textOrNull("renewed_by"),
                 deviceName = textOrNull("device_name"),
+                addresses = if (o.isNull("addresses")) null else texts("addresses"),
             )
         }
 

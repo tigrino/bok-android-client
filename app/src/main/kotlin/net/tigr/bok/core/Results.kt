@@ -17,7 +17,10 @@ sealed interface CheckResult {
         val notAfter: String,
         val dns: Dns?,
         val warnings: List<String>,
-    ) : CheckResult
+    ) : CheckResult {
+        /** The addresses of the device as texts, with their length. */
+        val addresses get() = networks.map { "${it.address}/${it.length}" }
+    }
 
     data class Invalid(val code: String, val error: String) : CheckResult
 

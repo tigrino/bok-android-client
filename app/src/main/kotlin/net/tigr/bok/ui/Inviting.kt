@@ -35,7 +35,7 @@ class Inviting(
     enum class Step { SCAN, PASSWORD, RESULT }
 
     /** A stored network of the CA that has signed the invitation. */
-    class Known(val id: String, val name: String, val deviceName: String?, val created: String?)
+    class Known(val id: String, val name: String, val deviceName: String?, val addresses: List<String>?, val created: String?)
 
     /** What to do with the invitation: replace the settings of [network], or add a new one if it is null. */
     class Target(val network: Known?)
@@ -62,6 +62,10 @@ class Inviting(
 
     /** Null as long as the user has to choose. */
     var target by mutableStateOf<Target?>(null)
+        private set
+
+    /** The user has confirmed that settings are replaced although they are newer or for another device. */
+    var replaceConfirmed by mutableStateOf(false)
 
     /** Only asked for if the invitation has no name for the network, or one that is in use. */
     var askName by mutableStateOf(false)
@@ -112,6 +116,7 @@ class Inviting(
         checked = null
         known = emptyList()
         target = null
+        replaceConfirmed = false
         askName = false
         name = ""
     }
@@ -193,7 +198,12 @@ class Inviting(
         step = Step.RESULT
         val examined = model.examine(result.config, result.keys, result.pki)
         val device = (examined.result as? CheckResult.Valid)?.deviceName
-        known = same.map { Known(it.id, it.name, it.deviceName, it.created) }
+        known = same.map {
+            // Networks that were stored by an older version. An expired certificate cannot be read any more.
+            val read = if (it.deviceName != null && it.addresses != null) null else
+                model.examine(it.config, it.keys, it.pki).result as? CheckResult.Valid
+            Known(it.id, it.name, it.deviceName ?: read?.deviceName, it.addresses ?: read?.addresses, it.created)
+        }
         target = when {
             known.isEmpty() -> Target(null)
             known.size == 1 -> Target(known.single())
@@ -206,6 +216,22 @@ class Inviting(
 
     private fun inUse(name: String) = model.listing?.networks.orEmpty().any { it.name == name }
 
+    fun choose(next: Target) {
+        target = next
+        replaceConfirmed = false
+    }
+
+    /**
+     * The invitation is for another device than the stored settings, or this cannot be found out. Every member of
+     * the network could pass on an invitation of their own, and would then know the key of this device.
+     */
+    val otherDevice: Boolean
+        get() {
+            val stored = target?.network ?: return false
+            val new = checked?.result as? CheckResult.Valid ?: return false
+            return stored.deviceName != new.deviceName || stored.addresses?.toSet() != new.addresses.toSet()
+        }
+
     /** The present settings of the network are newer than those in the invitation. */
     val older: Boolean
         get() {
@@ -214,7 +240,8 @@ class Inviting(
         }
 
     val complete: Boolean
-        get() = checked?.takeover != null && target.let { it != null && (it.network != null || name.isNotBlank()) }
+        get() = checked?.takeover != null && target.let { it != null && (it.network != null || name.isNotBlank()) } &&
+            (replaceConfirmed || !older && !otherDevice)
 
     /** The page says what the network takes over, right above the button that calls this. */
     fun join() {

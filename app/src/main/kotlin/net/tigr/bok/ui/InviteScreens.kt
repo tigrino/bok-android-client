@@ -199,18 +199,30 @@ private fun ResultFields(inviting: Inviting) {
         Text(stringResource(R.string.invitation_known), style = MaterialTheme.typography.titleSmall)
         Column {
             for (network in inviting.known) Option(stringResource(R.string.invitation_update, network.name), update?.id == network.id) {
-                inviting.target = Inviting.Target(network)
+                inviting.choose(Inviting.Target(network))
             }
-            Option(stringResource(R.string.invitation_add), target != null && update == null) { inviting.target = Inviting.Target(null) }
+            Option(stringResource(R.string.invitation_add), target != null && update == null) { inviting.choose(Inviting.Target(null)) }
         }
     }
     if (target != null && update == null && inviting.askName) OutlinedTextField(
         inviting.name, { inviting.name = it }, Modifier.fillMaxWidth(),
         label = { Text(stringResource(R.string.field_network_name)) }, singleLine = true,
     )
+    val result = checked.result
+    if (inviting.otherDevice && update != null) {
+        val unknown = stringResource(R.string.unknown)
+        ErrorText(stringResource(
+            R.string.invitation_other_device, result.deviceName, result.addresses.joinToString(),
+            update.deviceName ?: unknown, update.addresses?.joinToString() ?: unknown,
+        ))
+        Text(stringResource(R.string.invitation_other_device_hint), style = MaterialTheme.typography.bodySmall)
+    }
     if (inviting.older) ErrorText(
         stringResource(R.string.invitation_older, localTime(opened.created), localTime(update?.created.orEmpty()))
     )
+    if (inviting.otherDevice || inviting.older) {
+        Confirmation(stringResource(R.string.invitation_replace_anyway), inviting.replaceConfirmed) { inviting.replaceConfirmed = it }
+    }
     inviting.error?.let { ErrorText(it) }
     Button({ inviting.join() }, Modifier.fillMaxWidth(), enabled = inviting.complete && !inviting.busy) {
         Text(stringResource(if (update != null) R.string.update else R.string.join))

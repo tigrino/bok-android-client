@@ -573,9 +573,10 @@ class RequestStore(context: Context) {
   network. For networks it remains the id alone.
 - The key is created only if neither a network nor a request is stored. `KeyMissingException` and the
   removal of unreadable files cover both kinds.
-- `Network` gets three fields, null if they are missing in a stored file: `created`, the time in the reply,
+- `Network` gets four fields, null if they are missing in a stored file: `created`, the time in the reply,
   `renewedBy`, the `check` of the request it comes from, both null after an import, and `deviceName`, the name in the
-  certificate. An expired certificate cannot be read any more, and the name is needed to renew it.
+  certificate. An expired certificate cannot be read any more, and the name is needed to renew it. `addresses` are the VPN
+  addresses in the certificate, for the comparison in section 9.7.
 - `RequestStore.list` also deletes unfinished files of both kinds, which remain if the process dies while it writes,
   because they contain keys.
 - **Remains after a crash:** `list` deletes a request for a new network if a network with its id exists, and a
@@ -722,7 +723,13 @@ another `ID` or `N` begins again. Everything else is ignored. The page shows how
 - **Choice.** If the network is known, the user can update it or add another one. The update is preselected if exactly one network fits, or
   exactly one of them has the device name of the invitation. Otherwise the user has to choose.
 - **Name.** The name of a new network is that in the invitation. The page asks for one only if it is missing or in use.
-- **Time.** If the stored `created` is later than that of the invitation, the page shows both times above the button.
+- **Time.** If the stored `created` is later than that of the invitation, the page shows both times.
+- **Other device.** If device name or addresses in the certificate differ from those of the stored network, or the stored ones
+  cannot be read any more, the page shows both. Every member of the network could pass on an invitation of their own, and
+  would then know the key of this device.
+- In both cases the button works only after a check box, *Replace the present settings anyway*. Another choice of the network
+  clears it.
+- If the text of joined parts is refused, the collection begins again.
 - The invitation, its password and its parts exist only in memory. They are discarded when the page is left, by *Back*, and after storing.
   An error of the library leads back to the scanner, except for the password.
 - `renewedBy` is null after an invitation. An open request for the same network stays open.

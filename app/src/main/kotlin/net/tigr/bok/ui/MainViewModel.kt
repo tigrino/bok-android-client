@@ -101,6 +101,7 @@ class Checked(val result: CheckResult, val takeover: Takeover?) {
             notAfter = valid.notAfter, allTraffic = takeover.allTraffic,
             routes = takeover.routes.map { it.toString() }, dnsServers = takeover.dnsServers,
             excludedApps = excludedApps, created = created, renewedBy = renewedBy, deviceName = valid.deviceName,
+            addresses = valid.addresses,
         )
     }
 }

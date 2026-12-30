@@ -135,6 +135,10 @@
     <string name="invitation_update">Update %1$s</string>
     <string name="invitation_add">Add as another network</string>
     <string name="invitation_older">This invitation was made on %1$s. The present settings of the network are newer, they were made on %2$s.</string>
+    <string name="invitation_other_device">This invitation is for the device %1$s with the address %2$s. Until now, this device is %3$s with the address %4$s.</string>
+    <string name="invitation_other_device_hint">It could be the invitation of somebody else, who would then know the key of this device. Ask your administrator if you did not expect this.</string>
+    <string name="invitation_replace_anyway">Replace the present settings anyway</string>
+    <string name="unknown">unknown</string>
     <string name="invitation_updated">%1$s is updated</string>
     <string name="scan_again">Scan again</string>
     <string name="join">Join</string>
