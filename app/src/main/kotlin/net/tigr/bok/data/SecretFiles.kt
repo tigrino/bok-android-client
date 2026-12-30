@@ -33,8 +33,11 @@ internal sealed interface Content<out T> {
  * Keystore. All directories use the same key.
  *
  * @param purpose authenticated with the content, so that a file of one directory cannot be read in another
+ * @param mayCreateKey false in a process or for a content that must never replace the key of the networks
  */
-internal class SecretFiles(context: Context, directory: String, private val purpose: String) {
+internal class SecretFiles(
+    context: Context, directory: String, private val purpose: String, private val mayCreateKey: Boolean = true,
+) {
     private val dir = File(context.noBackupFilesDir, directory).apply { mkdirs() }
     private val all = listOf(NETWORKS, REQUESTS).map { File(context.noBackupFilesDir, it) }
 
@@ -75,7 +78,7 @@ internal class SecretFiles(context: Context, directory: String, private val purp
     fun write(id: String, text: String) {
         require(isId(id)) { "not an id" }
         try {
-            val key = storedKey() ?: if (all.all { idsIn(it).isEmpty() }) createKey() else throw KeyMissingException()
+            val key = storedKey() ?: if (mayCreateKey && all.all { idsIn(it).isEmpty() }) createKey() else throw KeyMissingException()
             file(id).replace(encrypt(key, text.encodeToByteArray(), id))
         } catch (e: GeneralSecurityException) {
             throw IOException(e)
