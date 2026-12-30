@@ -86,7 +86,7 @@ duplicate of `logFd`, which stays with the caller.
 `bok_reload` is not used: a stored network is never edited, new keys or certificates come as a new
 import or by section 9. The functions for creating keys follow with section 9.
 
-`version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1}`. If the number of the interface is not 1, every check and every start is
+`version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1}`. If the number of the interface is not 1, every check and every start is
 refused with a message that names the wrong version.
 
 ```kotlin
