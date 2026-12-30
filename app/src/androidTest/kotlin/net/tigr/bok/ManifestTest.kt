@@ -2,11 +2,13 @@ package net.tigr.bok
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.ComponentInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,7 +18,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Sections 1, 2, 4 and 5.1: what Android knows about the installed app. */
+/** Sections 1, 2, 4, 5.1 and 9.7: what Android knows about the installed app. */
 @RunWith(AndroidJUnit4::class)
 class ManifestTest {
 
@@ -65,6 +67,25 @@ class ManifestTest {
         assertEquals("$main:vpn", component("vpn.BokVpnService").processName)
         assertEquals("$main:vpn", component("vpn.ControlService").processName)
         assertEquals("$main:check", component("vpn.CheckService").processName)
+    }
+
+    /** Section 9.7: invitations come neither from links nor from other apps. The start screen is the only entrance. */
+    @Test
+    @Suppress("DEPRECATION")
+    fun nothingIsAcceptedFromOtherApps() {
+        val texts = listOf(
+            "bokinv1:AAAA", "bokpart1:7W2T:1/1:AAAA", "https://example.com/", "content://com.example/invite", "file:///invite",
+        )
+        val intents = texts.map { Intent(Intent.ACTION_VIEW, Uri.parse(it)) } +
+            listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_VIEW, Intent.ACTION_PROCESS_TEXT)
+                .flatMap { action -> listOf("text/plain", "application/octet-stream", "image/png").map { Intent(action).setType(it) } }
+        for (intent in intents) {
+            for (category in listOf(null, Intent.CATEGORY_DEFAULT, Intent.CATEGORY_BROWSABLE)) {
+                category?.let { intent.addCategory(it) }
+                val found = context.packageManager.queryIntentActivities(intent.setPackage(context.packageName), 0)
+                assertEquals("$intent", emptyList<String>(), found.map { it.activityInfo.name })
+            }
+        }
     }
 
     @Test

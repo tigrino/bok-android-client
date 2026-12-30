@@ -167,7 +167,7 @@ fun ed25519Sign(seed: ByteArray, message: ByteArray, context: String? = null): B
     return point + (nonce + challenge * secret).mod(ORDER).toLittle()
 }
 
-// --- ChaCha20-Poly1305, RFC 8439, without additional data. Android has it only since version 9
+// --- ChaCha20-Poly1305, RFC 8439. Android has it only since version 9
 
 private fun chachaBlock(key: ByteArray, counter: Int, nonce: ByteArray): ByteArray {
     val input = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
@@ -192,7 +192,7 @@ private fun chachaBlock(key: ByteArray, counter: Int, nonce: ByteArray): ByteArr
     return output.array()
 }
 
-private fun chachaPolySeal(key: ByteArray, nonce: ByteArray, plain: ByteArray): ByteArray {
+fun chachaPolySeal(key: ByteArray, nonce: ByteArray, plain: ByteArray, additional: ByteArray = ByteArray(0)): ByteArray {
     val cipher = plain.copyOf()
     for (start in plain.indices step 64) {
         val stream = chachaBlock(key, 1 + start / 64, nonce)
@@ -200,8 +200,10 @@ private fun chachaPolySeal(key: ByteArray, nonce: ByteArray, plain: ByteArray): 
             cipher[i] = (cipher[i].toInt() xor stream[i - start].toInt()).toByte()
         }
     }
-    val lengths = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putLong(0).putLong(cipher.size.toLong()).array()
-    val authenticated = cipher + ByteArray((16 - cipher.size % 16) % 16) + lengths
+    fun filled(part: ByteArray) = part + ByteArray((16 - part.size % 16) % 16)
+    val lengths = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+        .putLong(additional.size.toLong()).putLong(cipher.size.toLong()).array()
+    val authenticated = filled(additional) + filled(cipher) + lengths
     val once = chachaBlock(key, 0, nonce)
     val r = little(once.copyOf(16)).and(BigInteger("0ffffffc0ffffffc0ffffffc0fffffff", 16))
     val prime = ONE.shiftLeft(130) - BigInteger.valueOf(5)
@@ -252,15 +254,20 @@ fun fromText(word: String, text: String): ByteArray {
 
 private const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-private fun enrollCode(value: ByteArray, salt: String): String {
+/** PBKDF2-HMAC-SHA256 with 65536 iterations, 32 bytes. */
+fun pbkdf2(value: ByteArray, salt: ByteArray): ByteArray {
     val mac = hmac(value)
-    var block = mac.doFinal(salt.toByteArray() + byteArrayOf(0, 0, 0, 1))
+    var block = mac.doFinal(salt + byteArrayOf(0, 0, 0, 1))
     val sum = block.copyOf()
     repeat(65535) {
         block = mac.doFinal(block)
         for (i in sum.indices) sum[i] = (sum[i].toInt() xor block[i].toInt()).toByte()
     }
-    val number = BigInteger(1, sum.copyOf(10))
+    return sum
+}
+
+private fun enrollCode(value: ByteArray, salt: String): String {
+    val number = BigInteger(1, pbkdf2(value, salt.toByteArray()).copyOf(10))
     return (75 downTo 0 step 5).map { ALPHABET[number.shiftRight(it).toInt() and 31] }
         .joinToString("").chunked(4).joinToString("-")
 }

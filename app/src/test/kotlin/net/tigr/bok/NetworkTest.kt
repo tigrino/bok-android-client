@@ -27,9 +27,11 @@ class NetworkTest {
         excludedApps: Set<String> = emptySet(),
         created: String? = null,
         renewedBy: String? = null,
+        deviceName: String? = null,
+        addresses: List<String>? = null,
     ) = Network(
         id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, excludedApps,
-        created = created, renewedBy = renewedBy,
+        created = created, renewedBy = renewedBy, deviceName = deviceName, addresses = addresses,
     )
 
     private fun assertSame(expected: Network, actual: Network) {
@@ -44,6 +46,8 @@ class NetworkTest {
         assertEquals(expected.excludedApps, actual.excludedApps)
         assertEquals(expected.created, actual.created)
         assertEquals(expected.renewedBy, actual.renewedBy)
+        assertEquals(expected.deviceName, actual.deviceName)
+        assertEquals(expected.addresses, actual.addresses)
     }
 
     private fun roundTrip(network: Network) = assertSame(network, Network.fromJson(id, network.toJson()))
@@ -85,6 +89,46 @@ class NetworkTest {
         assertEquals("the new fields in the JSON", 2, added.size)
         added.forEach { json.remove(it) }
         assertSame(network(pki = "{}"), Network.fromJson(id, json.toString()))
+    }
+
+    /** The name and the addresses in the certificate, for the comparison in section 9.7. */
+    @Test
+    fun roundTripKeepsTheDevice() {
+        for (addresses in listOf(null, emptyList(), listOf("10.20.30.7/24"), listOf("2001:db8::7/64", "10.20.30.7/24"))) {
+            roundTrip(network(deviceName = "phone", addresses = addresses))
+            roundTrip(network(addresses = addresses))
+        }
+        roundTrip(network(deviceName = awkward))
+        roundTrip(network(deviceName = "null", addresses = listOf("null", "", awkward)))
+    }
+
+    /**
+     * The files that versions of the app have really written: the first one, and that with requests, which had
+     * no addresses. Networks on the devices of users have these forms.
+     */
+    @Test
+    fun filesOfOlderVersionsAreRead() {
+        val first = """{"name":"home","config":"bok: {}\n","keys":"bok1:keys","pki":null,"not_after":"2027-12-01T00:00:00Z",""" +
+            """"all_traffic":true,"routes":["10.20.30.0/24","0.0.0.0/0"],"dns_servers":["192.0.2.53"],"excluded_apps":["com.example.a"]"""
+        fun expected(created: String? = null, renewedBy: String? = null, deviceName: String? = null) = network(
+            allTraffic = true, routes = listOf("10.20.30.0/24", "0.0.0.0/0"), dnsServers = listOf("192.0.2.53"),
+            excludedApps = setOf("com.example.a"), created = created, renewedBy = renewedBy, deviceName = deviceName,
+        )
+        assertSame(expected(), Network.fromJson(id, "$first}"))
+        val imported = """$first,"created":null,"renewed_by":null,"device_name":"phone"}"""
+        assertSame(expected(deviceName = "phone"), Network.fromJson(id, imported))
+        val joined = """$first,"created":"2026-12-30T00:00:00Z","renewed_by":"WFQG-WM6W-TZKC-FPQQ","device_name":"phone"}"""
+        val read = Network.fromJson(id, joined)
+        assertSame(expected("2026-12-30T00:00:00Z", "WFQG-WM6W-TZKC-FPQQ", "phone"), read)
+        assertNull(read.addresses)
+        // Changing the apps outside the VPN stores such a network in the new form.
+        assertSame(read, Network.fromJson(id, read.withExcludedApps(read.excludedApps).toJson()))
+    }
+
+    @Test
+    fun excludedAppsDoNotChangeTheDevice() {
+        val network = network(deviceName = "phone", addresses = listOf("10.20.30.7/24"))
+        assertSame(network, network.withExcludedApps(emptySet()))
     }
 
     @Test

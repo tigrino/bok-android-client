@@ -17,14 +17,30 @@ The keys of the CAs are deleted at the end. Files of an earlier run are replaced
     keys                        the network key
     phone.yml                   configuration of the phone, without certificates
     created                     time of the creation in seconds since 1970
+    invite.parts, invite.txt    invitation for the device "invited", 10.20.30.9, as shown on the screen:
+                                the text of each QR code in a line, and the joined text
+    invite.file, .password      the same for the device "invited-file", 10.20.30.10, as protected file
+    twin-ca.crt, twin.txt       another CA with the same name as that of the network, and an open
+                                invitation from it
+
+The invitations are made by "bok invite". It needs a real terminal and an answer, so it runs in a
+pseudo terminal, and the QR codes are read back from what it draws there.
 """
 
 import base64
+import fcntl
 import hashlib
 import os
+import pty
+import re
+import select
+import shutil
+import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -135,6 +151,149 @@ def move_times(source, target, ca_key, start, end):
                           + [label.replace("BEGIN", "END")]) + "\n")
 
 
+# --- invitations, bok/doc/DESIGN.md, sections 14.3 and 14.4
+
+QR = 37      # modules of a QR code of version 5
+MARGIN = 4
+CODEWORDS = 108  # with data, for error correction level L. They are one block
+ALPHANUMERIC = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+MASKS = (lambda r, c: (r + c) % 2, lambda r, c: r % 2, lambda r, c: c % 3, lambda r, c: (r + c) % 3,
+         lambda r, c: (r // 2 + c // 3) % 2, lambda r, c: r * c % 2 + r * c % 3,
+         lambda r, c: (r * c % 2 + r * c % 3) % 2, lambda r, c: ((r + c) % 2 + r * c % 3) % 2)
+HALVES = {" ": (0, 0), "\u2580": (1, 0), "\u2584": (0, 1), "\u2588": (1, 1)}
+
+
+def fail(text):
+    sys.exit("make-network: " + text)
+
+
+def modules(drawing):
+    """The modules of a code that is drawn with half blocks, 1 for a dark one."""
+    lines = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).strip("\r") for line in drawing.split("\n")]
+    lines = [line for line in lines if line and set(line) <= set(HALVES)]
+    if len(lines) != 23 or any(len(line) != QR + 2 * MARGIN for line in lines):
+        fail("a QR code has not the size of section 14.4")
+    rows = [[HALVES[character][half] for character in line] for line in lines for half in (0, 1)]
+    light = rows[0][0]  # The margin.
+    return [[int(value != light) for value in row[MARGIN:MARGIN + QR]] for row in rows[MARGIN:MARGIN + QR]]
+
+
+def read_code(code):
+    """The text of a QR code of version 5-L, ISO/IEC 18004. A drawing has no errors to correct."""
+    places = [(8, c) for c in range(6)] + [(8, 7), (8, 8), (7, 8)] + [(r, 8) for r in range(5, -1, -1)]
+    form = int("".join(str(code[r][c]) for r, c in places), 2) ^ 0x5412
+    if form >> 13 != 1:
+        fail("a QR code has not the error correction level L")
+    mask = MASKS[form >> 10 & 7]
+
+    def is_data(r, c):
+        return not (r == 6 or c == 6 or r < 9 and (c < 9 or c >= QR - 8) or r >= QR - 8 and c < 9
+                    or abs(r - 30) <= 2 and abs(c - 30) <= 2)
+
+    bits, up = "", True
+    for right in (*range(QR - 1, 6, -2), 5, 3, 1):
+        for r in (range(QR - 1, -1, -1) if up else range(QR)):
+            for c in (right, right - 1):
+                if is_data(r, c):
+                    bits += str(code[r][c] ^ (mask(r, c) == 0))
+        up = not up
+    bits, text = bits[:8 * CODEWORDS], ""
+
+    def take(count):
+        nonlocal bits
+        value, bits = int(bits[:count] or "0", 2), bits[count:]
+        return value
+
+    while len(bits) >= 4:
+        mode = take(4)
+        if mode == 0:
+            break
+        if mode == 1:
+            count = take(10)
+            for size in [3] * (count // 3) + [count % 3] * (count % 3 > 0):
+                text += "%0*d" % (size, take(3 * size + 1))
+        elif mode == 2:
+            count = take(9)
+            for _ in range(count // 2):
+                pair = take(11)
+                text += ALPHANUMERIC[pair // 45] + ALPHANUMERIC[pair % 45]
+            text += ALPHANUMERIC[take(6)] if count % 2 else ""
+        elif mode == 4:
+            text += bytes(take(8) for _ in range(take(8))).decode()
+        else:
+            fail("a QR code has an unexpected mode")
+    return text
+
+
+def parts_in(drawings, found):
+    """Adds the parts in these drawings to those that were found. Returns whether all are there."""
+    for drawing in drawings:
+        text = read_code(modules(drawing.decode()))
+        part = re.fullmatch(r"bokpart1:([0-9A-HJKMNP-TV-Z]{4}):([1-9]\d?)/([1-9]\d?):(\S{1,84})", text)
+        if not part:
+            fail("a QR code contains no part of an invitation")
+        if found and part[1] + part[3] != next(iter(found.values()))[0]:
+            fail("the parts have different names or numbers")
+        found[int(part[2])] = (part[1] + part[3], int(part[3]), text, part[4])
+    return bool(found) and len(found) == next(iter(found.values()))[1]
+
+
+def invite(directory, *arguments, screen):
+    """Runs bok invite. Returns the parts of the invitation and the whole text if it is shown on the
+    screen, otherwise the password of the file."""
+    path = os.path.join(BIN, "bok")
+    process, terminal = pty.fork()
+    if process == 0:
+        try:
+            os.chdir(directory)
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+            os.execve(path, [path, "invite", *arguments], dict(os.environ, TERM="xterm"))
+        finally:
+            os._exit(127)
+    output, found, answered, complete, read = b"", {}, False, False, 1
+    end = time.monotonic() + 60
+    try:
+        while time.monotonic() < end:
+            if select.select([terminal], [], [], 0.2)[0]:
+                try:
+                    output += os.read(terminal, 65536)
+                except OSError:  # The program has ended.
+                    break
+            if not answered and output.endswith(b"Type yes to sign: "):
+                # An answer that comes too early is thrown away, and a quick one counts as pasted.
+                time.sleep(1)
+                os.write(terminal, b"yes")
+                time.sleep(0.3)
+                os.write(terminal, b"\r")
+                answered = True
+            if screen and not complete and b"\x1b[?1049h" in output:
+                # Each drawing begins at the top left. The last one may be incomplete.
+                drawings = output.partition(b"\x1b[?1049h")[2].split(b"\x1b[H")
+                complete = parts_in([d for d in drawings[read:-1] if d], found)
+                read = max(read, len(drawings) - 1)
+                if complete:
+                    os.write(terminal, b"\r")
+        else:
+            fail("bok invite did not end within 60 s")
+        if os.waitstatus_to_exitcode(os.waitpid(process, 0)[1]) != 0:
+            process = None
+            fail("bok invite failed: " + output.decode(errors="replace").strip()[-300:])
+        process = None
+    finally:
+        if process:
+            os.kill(process, signal.SIGKILL)
+            os.waitpid(process, 0)
+        os.close(terminal)
+    if screen:
+        if not complete:
+            fail("bok invite has not shown all parts")
+        return [found[number][2] for number in sorted(found)], "".join(found[n][3] for n in sorted(found))
+    password = re.search(rb"Password: +((?:[0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4})\s", output)
+    if not password:
+        fail("bok invite has shown no password")
+    return password[1].decode()
+
+
 # --- the network
 
 def program(name, *arguments, **options):
@@ -142,6 +301,31 @@ def program(name, *arguments, **options):
     if not os.path.exists(path):
         sys.exit("make-network: %s is missing. Run: make -C bok build" % path)
     return subprocess.run([path, *arguments], check=True, stdout=subprocess.PIPE, **options).stdout
+
+
+def invitations(directory, cert, write):
+    """In directories of their own, because bok invite reads all certificates beside the CA."""
+    def prepare(name, ca):
+        place = os.path.join(directory, name)
+        os.mkdir(place)
+        for source, target in ((ca + ".crt", "ca.crt"), (ca + ".key", "ca.key"), ("keys", "keys"),
+                               ("phone.yml", "phone.yml")):
+            shutil.copyfile(os.path.join(directory, source), os.path.join(place, target))
+        return place
+
+    cert("ca", "-name", "ca", "-curve", "25519", "-version", "2", "-duration", "8760h",
+         "-out-crt", "twin-ca.crt", "-out-key", "twin-ca.key")
+    own, twin = prepare("invite", "ca"), prepare("twin", "twin-ca")
+    parts, text = invite(own, "-networks", "10.20.30.9/24", "invited", screen=True)
+    write("invite.parts", "".join(part + "\n" for part in parts).encode())
+    write("invite.txt", text.encode())
+    password = invite(own, "-networks", "10.20.30.10/24", "-file", "invite.file", "invited-file", screen=False)
+    os.replace(os.path.join(own, "invite.file"), os.path.join(directory, "invite.file"))
+    write("invite.password", password.encode())
+    write("twin.txt", invite(twin, "-networks", "10.20.30.9/24", "invited", screen=True)[1].encode())
+    os.remove(os.path.join(directory, "twin-ca.key"))
+    for place in (own, twin):
+        shutil.rmtree(place)
 
 
 def create(directory):
@@ -174,6 +358,7 @@ def create(directory):
     write("keys", program("bok", "keygen"))
     write("phone.yml", PHONE.encode())
     write("created", b"%d\n" % created)
+    invitations(directory, cert, write)
     for name in ("ca.key", "other-ca.key", "phone.pub", "lighthouse.pub"):
         os.remove(os.path.join(directory, name))
     time.sleep(2)  # until expired.crt has expired

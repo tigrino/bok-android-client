@@ -13,7 +13,8 @@ ALL DATA OF THE APP. On anything but an emulator it therefore demands --wipe.
 
 adb is taken from PATH or from $ANDROID_HOME/platform-tools. Every network is entered through the
 import page once. After that the script keeps a copy of the encrypted files and puts it back before
-each test.
+each test. Invitations are files in Download, which are opened with Android's file chooser and
+deleted at the end. Reading them with the camera is not tested.
 """
 
 import argparse
@@ -124,6 +125,44 @@ def reply(*lines, **fields):
     if lines:
         fields["config"] = "\n".join(["bok: {}", *lines, ""])
     return "bokrep1:" + base64.b64encode(json.dumps(fields, separators=(",", ":")).encode()).decode()
+
+
+# Joining with an invitation. The camera cannot be tested from outside, so all invitations are files.
+
+SCAN = "Scan an invitation"
+FILE = "Open a file instead"
+SCAN_AGAIN = "Scan again"
+PROTECTED = "This invitation is protected"
+KNOWN = "You already have this network"
+ADD = "Add as another network"
+REPLACE = "Replace the present settings anyway"
+SAME_NAME = "This is another one"
+INCOMPARABLE = "could not be compared with this invitation"
+UPDATE_JOINED = "Update " + JOINED.name
+DOWNLOADS = "/sdcard/Download"
+
+PASSWORD = "9XK4-TT7M-2HPV-C0D1"
+WRONG_PASSWORD = "9XK4-TT7M-2HPV-C0D2"
+FOREIGN_CA = "ca of the invitation"
+INVITED = Net("net-invited", [], "10.20.30.8/24")
+
+
+def device_line(name, address, routes=()):
+    """An instruction for the stand-in: the certificate has this name and address."""
+    return check_line("check", routes).replace('"name":"stand-in"', '"name":"%s"' % name).replace(JOINED.address, address)
+
+
+def invitation(*lines, password=PASSWORD, ca=FOREIGN_CA, **fields):
+    """An invitation for the stand-in, like reply. ca signs it, and password=None makes an open one."""
+    pki = {"ca": ca, "cert": "stand-in cert", "key": "stand-in key"}
+    fields = {"signed_by": ca, "pki": pki, **fields}
+    if password:
+        fields["password"] = password
+    return reply(*lines, **fields).replace("bokrep1:", "bokinv1:")
+
+
+# In the middle of the year, so that the time zone of the device does not matter.
+INVITED_LINE = device_line("invited-phone", INVITED.address, ["192.0.2.0/24"]).replace("2030-01-01", "2030-06-15")
 
 
 def bare(code):
@@ -463,6 +502,7 @@ class App:
         self.stored = {}       # name of an imported network -> its file
         self.broken = {}       # name of a network whose import failed -> reason
         self.keyboards = None  # input methods that were switched off
+        self.sent = 0          # files for the file chooser
 
     def files(self):
         return set(self.device.as_app("find no_backup -type f 2>/dev/null").splitlines())
@@ -732,6 +772,83 @@ class App:
         self.press("Save")
         return self.seek(lambda s: s.has(READY) or s.has(RENEWED), "the page says that all is stored")
 
+    # Pages for invitations
+
+    def with_only_joined(self):
+        """Like with_joined, without the networks of other tests."""
+        self.with_joined()
+        self.stop()
+        for name, file in self.stored.items():
+            if name != JOINED.name:
+                self.device.as_app("rm -f " + shlex.quote(file))
+        return self.open()
+
+    def open_scan(self, screen):
+        """From the home screen to the first page for invitations."""
+        self.choose(screen, SCAN)
+        return self.first_page()
+
+    def first_page(self):
+        return self.seek(lambda s: s.usable(FILE) and not s.has(PROTECTED), "the page that offers to open a file")
+
+    def put_file(self, text):
+        """Stores a file where Android's file chooser finds it, and returns its name."""
+        self.sent += 1
+        name = "bok-test-%d-%d.invite" % (os.getpid(), self.sent)
+        path = "%s/%s" % (DOWNLOADS, name)
+        self.device.shell("mkdir -p %s; rm -f %s/bok-test-*; printf %%s %s > %s"
+                          % (DOWNLOADS, DOWNLOADS, shlex.quote(text), path))
+        # Android finds it by itself, but this is quicker. Older versions do not know the call.
+        self.device.shell("content call --method scan_file --uri content://media --arg "
+                          "/storage/emulated/0/Download/%s >/dev/null 2>&1" % name)
+        return name
+
+    def pick(self, name):
+        """Opens a file with Android's file chooser, from the first page for invitations."""
+        def chooser(screen):
+            return any(n.package.endswith("documentsui") for n in screen.nodes)
+
+        self.press(FILE)
+        self.device.wait_screen(chooser, 15, "the file chooser of Android")
+        try:
+            self.device.wait_screen(lambda s: s.has(name), 4, "the file in the file chooser")
+        except Fail:
+            roots = self.device.screen().button("Show roots")
+            if roots:
+                self.device.tap(roots)
+            screen = self.device.wait_screen(lambda s: any(n.shows("Downloads") for n in s.nodes), 6,
+                                             "Downloads in the file chooser")
+            self.device.tap([n for n in screen.nodes if n.shows("Downloads")][-1])
+            self.device.wait_screen(lambda s: s.has(name), 15, "the file in Downloads")
+        time.sleep(0.5)  # The list may still move.
+        self.device.tap(self.device.screen().label(name))
+        self.device.wait_screen(lambda s: not chooser(s) and any(n.package == APP for n in s.nodes), 10,
+                                "the app after the choice of a file")
+
+    def password_page(self):
+        return self.seek(lambda s: s.has(PROTECTED), "the page asks for the password")
+
+    def type_password(self, password):
+        screen = self.password_page()
+        self.enter(screen.field("Password"), [password])
+        self.press("Continue")
+
+    def result_page(self):
+        """The page with the content of an invitation."""
+        return self.seek(shows_result, "the page with the content of the invitation")
+
+    def invited(self, screen, text, password=PASSWORD):
+        """From the home screen to the content of an invitation."""
+        self.open_scan(screen)
+        self.pick(self.put_file(text))
+        self.type_password(password)
+        return self.result_page()
+
+    def name_invited(self, name):
+        """Replaces the text in the only field on the page with the content of an invitation."""
+        self.enter(only_field(self.device.screen()), [name] if name else [])
+        return self.device.wait_screen(lambda s: only_field(s).text == name, 5, "the name %s is in the field" % name)
+
     def leave(self):
         """Goes to the home screen from any page."""
         for _ in range(6):
@@ -885,6 +1002,17 @@ def plain(text):
 
 def on_home(screen):
     return bool(screen.button(JOIN)) and not screen.has(CONFIG)
+
+
+def shows_result(screen):
+    """True for the page with the content of an invitation."""
+    return screen.has(KNOWN) or any(re.fullmatch(r"(Join|Update) .*\?", text) for text in screen.texts())
+
+
+def only_field(screen):
+    fields = [n for n in screen.nodes if "EditText" in n.kind]
+    check(len(fields) == 1, "there are %d input fields instead of one" % len(fields))
+    return fields[0]
 
 
 def file_id(path):
@@ -2057,19 +2185,476 @@ def test_delete_with_request(app):
     check(not screen.has(OPEN_RENEWAL) and not screen.has(JOINED.name), "the home screen still shows the network")
 
 
+# Joining with an invitation
+
+
+def not_invited(app, screen, what):
+    """Section 9.7: the first page again, with the camera off, and nothing of the invitation."""
+    check(not shows_result(screen) and not screen.has(SENT_NAME), what + ": the content is shown")
+    for button in ("Join", "Update", "Continue"):
+        check(not screen.button(button), "%s: the page offers %s" % (what, button))
+    check(screen.usable(FILE), what + ": no other file can be opened")
+    if not screen.has("camera cannot be used"):
+        check(screen.usable(SCAN_AGAIN), "%s: the page does not offer %s" % (what, SCAN_AGAIN))
+    check(not app.device.tuns(), what + ": a network was connected")
+
+
+def test_invite(app):
+    """8, 9.7: a protected file, with a wrong and the right password. The network is stored and connected at once."""
+    device = app.device
+    screen = app.with_networks()
+    check(not screen.has(INVITED.name), "the test needs a new name")
+    before = app.ids()
+    device.tap(screen.button(JOIN))
+    screen = device.wait_screen(lambda s: s.button(SCAN), 10, "the ways to join")
+    check(screen.button(ASK) and screen.button(IMPORT), "one of the three ways to join is missing")
+    device.tap(screen.button(SCAN))
+    screen = app.first_page()
+    check(not any("EditText" in n.kind for n in screen.nodes), "an invitation can be typed or pasted")
+    app.pick(app.put_file(invitation(INVITED_LINE, network=INVITED.name, created="2035-06-15T12:00:00Z")))
+    app.password_page()
+    screen = app.see("on a number that you already have", "Never use a password that came with the file")
+    check(not screen.has(INVITED.name), "the name of the network is shown without the password")
+    for _ in range(2):
+        app.type_password(WRONG_PASSWORD)
+        screen = app.see(NO_FIT)
+        check(not shows_result(screen) and not screen.has(INVITED.name), "a wrong password shows the content")
+        check(app.ids() == before, "a wrong password has changed the stored files")
+    # Section 14.2 of the library: spaces, small letters, and O and L instead of 0 and 1 are allowed.
+    app.type_password("9xk4 tt7m2hpv-codl")
+    app.result_page()
+    screen = app.see("Join %s?" % INVITED.name, "invited-phone", INVITED.address, "2030", "192.0.2.0/24",
+                     "directly from your administrator")
+    check(not any("EditText" in n.kind for n in screen.nodes), "the page asks for a name although that in the invitation is free")
+    check(not screen.has(KNOWN) and not screen.has(SAME_NAME), "a new network is taken for a known one")
+    check(app.ids() == before and not device.tuns(), "something was stored or connected before Join")
+    app.press("Join")
+    tun = wait_until(lambda: device.tun(INVITED.address), 15, "the tun device of the new network")
+    check("192.0.2.0/24" in device.targets(tun, 4), "the route of the invitation is missing")
+    new = app.ids() - before
+    check(len(new) == 1 and before <= app.ids(), "files after the join: %s" % sorted(new))
+    app.leave()
+    screen = device.wait_screen(lambda s: s.has(INVITED.name) and s.toggle(INVITED.name).checked and s.word("Connected"), 10,
+                                "the new network is Connected on the home screen")
+    check(not screen.has(OPEN_JOIN), "there is a request on the home screen")
+
+
+def test_invite_file_refused(app):
+    """9.7: a file without protection is refused, also with the known CA. The refusal stays, and another file can follow."""
+    app.open_scan(app.with_joined())
+    before = app.ids()
+    for ca in (FOREIGN_CA, CA):
+        app.pick(app.put_file(invitation(password=None, ca=ca, network=SENT_NAME)))
+        screen = app.see("not protected with a password", "Do not use it", "Ask your administrator for a new invitation")
+        check(not screen.has(PROTECTED), "the page asks for a password")
+        not_invited(app, screen, "an open file")
+        time.sleep(2)
+        check(app.device.screen().has("not protected with a password"), "the refusal has disappeared by itself")
+        check(app.ids() == before, "an open file has changed the stored files")
+    app.pick(app.put_file(invitation(network=INVITED.name)))
+    screen = app.password_page()
+    check(not screen.has("not protected with a password"), "the refusal is still there with the next file")
+    app.type_password(PASSWORD)
+    app.result_page()
+
+
+def test_invite_errors(app):
+    """9.7: each error has its text and leads back to the first page. Nothing is stored."""
+    app.open_scan(app.with_networks())
+    before = app.ids()
+    for text, messages in (
+            ("no invitation at all", ("damaged or incomplete",)),
+            ("bokreq1:standin", ("not an invitation",)),
+            ("bokinv1:version", ("different versions",)),
+            ("bokrep1:standin", ("not an invitation",)),
+            (invitation(refuse="other_ca"), ("signature is wrong", "on a number that you already have")),
+            (invitation(refuse="internal"), ("refused by the stand-in",)),
+            (invitation(refuse="crash"), ("ended unexpectedly",)),
+            (invitation(refuse="ca"), ("refused by the stand-in",))):
+        app.pick(app.put_file(text))
+        if text.startswith("bokinv1:eyJ"):
+            app.type_password(PASSWORD)
+        what = messages[0]
+        not_invited(app, app.see(*messages), what)
+        check(app.ids() == before, what + ": the stored files have changed")
+
+
+def test_invite_statements(app):
+    """9.7, 8.1: the page shows everything that the network carries. There is nothing to confirm but the button."""
+    device = app.device
+    app.invited(app.with_networks(), invitation(FULL.lines[1], network=INVITED.name))
+    screen = app.see("full-phone", FULL.address, "2031", "0.0.0.0/0", "192.0.2.0/24", "192.0.2.53", "warning-of-full",
+                     "Block connections without VPN", *FULL.confirm)
+    check(not any(n.checkable for n in screen.nodes), "there is a check box")
+    names = [t for t in screen.texts() if ALL_NAMES in t]
+    check(any("192.0.2.53" in t for t in names), "the statement about names does not contain the server")
+    app.press("Join")
+    tun = wait_until(lambda: device.tun(FULL.address), 15, "the tun device of the new network")
+    check("default" in device.targets(tun, 4), "the network does not carry all traffic")
+    app.invited(app.leave(), invitation(check_line("check", ["0.0.0.0/0"]), network="net-without-dns"))
+    screen = app.see(ALL_TRAFFIC, "Names are looked up outside the VPN")
+    check(not screen.has(ALL_NAMES), "the page claims: " + ALL_NAMES)
+    app.invited(app.leave(), invitation(check_line("check", [], ["203.0.113.53"]), network="net-other-dns"))
+    screen = app.see(ALL_NAMES, "outside this network", "203.0.113.53")
+    check(not screen.has(ALL_TRAFFIC), "the page claims: " + ALL_TRAFFIC)
+
+
+def test_invite_update(app):
+    """9.7: an update keeps id, name and excluded apps, replaces the rest, and connects a connected network again."""
+    device = app.device
+    app.with_only_joined()
+    screen = exclude_first_app(app, JOINED)
+    tun = app.connect(JOINED, screen)
+    screen = device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+    ranges = device.uid_ranges(tun, 4)
+    before, file = app.ids(), app.stored[JOINED.name]
+    digest = app.digest(file)
+    app.invited(screen, invitation(check_line("check", ["198.51.100.0/24"]), ca=CA, network=SENT_NAME, created="2035-06-15T12:00:00Z"))
+    screen = app.see(KNOWN, UPDATE_JOINED + "?", ADD, "198.51.100.0/24")
+    check(screen.toggle(UPDATE_JOINED).checked and not screen.toggle(ADD).checked, "the update is not preselected")
+    check(not screen.has(REPLACE), "the page asks although device and time fit")
+    check(not screen.has(INCOMPARABLE), "the page claims that a network could not be compared")
+    check(app.digest(file) == digest and device.tun(JOINED.address) == tun, "something has changed before Update")
+    app.press("Update")
+    wait_until(lambda: any("198.51.100.0/24" in device.targets(name, 4) for name in device.tuns()), 15,
+               "a tun device with the new route")
+    wait_until(lambda: len(device.tuns()) == 1, 6, "the old tun device is gone")
+    new = device.tun(JOINED.address)
+    wait_until(lambda: device.uid_ranges(new, 4) == ranges, 4, "the same apps are outside the VPN")
+    check(app.ids() == before and app.digest(file) != digest, "files after the update: %s" % sorted(app.ids()))
+    app.leave()
+    screen = device.wait_screen(lambda s: s.has(JOINED.name) and s.toggle(JOINED.name).checked and s.word("Connected"), 10,
+                                "the network is Connected again, with its old name")
+    check(not screen.has(SENT_NAME), "the update has changed the name")
+
+
+def test_invite_other_device(app):
+    """9.7: another name or address of the device is shown and needs the check box. Another choice clears it."""
+    device = app.device
+    home = app.with_joined()
+    file, before = app.stored[JOINED.name], app.ids()
+    digest = app.digest(file)
+    other = invitation(device_line("other-phone", "10.20.30.9/24"), ca=CA)
+    for line, texts in ((device_line("other-phone", JOINED.address), ("other-phone", "stand-in", "10.20.30.3")),
+                        (device_line("stand-in", "10.20.30.9/24"), ("stand-in", "10.20.30.9", "10.20.30.3"))):
+        app.invited(home, invitation(line, ca=CA))
+        app.see("This invitation is for the device", "Until now, this device is", *texts)
+        screen = app.see(REPLACE)
+        check(not screen.toggle(REPLACE).checked and not screen.usable("Update"), "%s and %s: Update needs no check box" % texts[:2])
+        home = app.leave()
+    app.invited(home, other)
+    app.see("other-phone", "stand-in", "10.20.30.9", "10.20.30.3")
+    device.tap(app.see(REPLACE).toggle(REPLACE))
+    screen = app.seek(lambda s: s.usable("Update"), "Update after the check box")
+    device.tap(screen.toggle(ADD))
+    screen = device.wait_screen(lambda s: not s.has(REPLACE) and s.toggle(ADD).checked, 5, "another network needs no check box")
+    device.tap(screen.toggle(UPDATE_JOINED))
+    screen = device.wait_screen(lambda s: s.has(REPLACE) and s.toggle(UPDATE_JOINED).checked, 5, "the check box again")
+    check(not screen.toggle(REPLACE).checked and not screen.usable("Update"), "the check box survives another choice")
+    check(app.digest(file) == digest and app.ids() == before, "something was stored before Update")
+    device.tap(screen.toggle(REPLACE))
+    app.press("Update")
+    wait_until(lambda: app.digest(file) != digest, 10, "the update is stored")
+    check(app.ids() == before, "files after the update: %s" % sorted(app.ids()))
+    # The new name and address are those of this device now.
+    app.invited(app.leave(), other)
+    app.seek(lambda s: s.usable("Update"), "Update for the same device")
+    check(not device.screen().has(REPLACE), "the name and the address of the update were not stored")
+
+
+def test_invite_older(app):
+    """9.7: for an invitation older than the settings both times are shown, and Update needs the check box."""
+    device = app.device
+    app.invited(app.with_joined(), invitation(ca=CA, created="2025-06-15T12:00:00Z"))
+    file = app.stored[JOINED.name]
+    digest = app.digest(file)
+    app.see("This invitation was made on", "2025", "2026")
+    screen = app.see(REPLACE)
+    check(not screen.has("This invitation is for the device"), "the page claims that it is for another device")
+    check(not screen.toggle(REPLACE).checked and not screen.usable("Update"), "older settings can be stored without the check box")
+    device.tap(screen.toggle(REPLACE))
+    app.press("Update")
+    wait_until(lambda: app.digest(file) != digest, 10, "the older settings are stored")
+
+
+def test_invite_foreign(app):
+    """9.7: another CA is another network, also with the same name. A name in use or an empty one is not accepted."""
+    device = app.device
+    home = app.with_joined()
+    file, before = app.stored[JOINED.name], app.ids()
+    digest = app.digest(file)
+    app.invited(home, invitation(INVITED_LINE, network=JOINED.name))
+    screen = app.see(SAME_NAME)
+    check(not screen.has(KNOWN) and not screen.has(UPDATE_JOINED), "a foreign invitation can update the network")
+    check(only_field(screen).text == "", "the field for the name is not empty")
+    check(not screen.usable("Join"), "Join can be used without a name")
+    for name in (JOINED.name, JOINED.name.upper()):
+        check(not app.name_invited(name).usable("Join"), "the name in use is accepted: " + name)
+    app.name_invited(INVITED.name)
+    app.press("Join")
+    wait_until(lambda: device.tun(INVITED.address), 15, "the tun device of the new network")
+    check(len(app.ids() - before) == 1 and before <= app.ids(), "files after the join: %s" % sorted(app.ids()))
+    check(app.digest(file) == digest, "the network with the same name has changed")
+    # Without a name in the invitation.
+    app.invited(app.leave(), invitation(NEW_ADDRESS_LINE, network="", ca="third ca"))
+    screen = device.screen()
+    check(not screen.has(SAME_NAME) and only_field(screen).text == "", "a missing name counts as one in use")
+    check(not screen.usable("Join"), "a network without a name can be joined")
+    app.name_invited("net-named")
+    app.press("Join")
+    wait_until(lambda: device.tun(NEW_ADDRESS), 15, "the tun device of the network without a name")
+    app.leave()
+    device.wait_screen(lambda s: s.has("net-named") and s.has(INVITED.name) and s.has(JOINED.name), 10, "all three networks")
+
+
+def test_invite_choice(app):
+    """9.7: a known network can be added again. With several that fit, the name of the device preselects one, or none."""
+    device = app.device
+    home = app.with_joined()
+    file, before = app.stored[JOINED.name], app.ids()
+    digest = app.digest(file)
+    second = "net-second"
+    app.invited(home, invitation(device_line("second-phone", "10.20.30.9/24"), ca=CA))
+    device.tap(app.see(KNOWN, ADD).toggle(ADD))
+    screen = app.see(SAME_NAME)
+    check(only_field(screen).text == "" and not screen.usable("Join"), "the name in use is accepted")
+    app.name_invited(second)
+    app.press("Join")
+    wait_until(lambda: device.tun("10.20.30.9/24"), 15, "the tun device of the added network")
+    check(len(app.ids() - before) == 1 and app.digest(file) == digest, "files after adding: %s" % sorted(app.ids()))
+
+    for name, address, chosen in (("second-phone", "10.20.30.9/24", second), ("stand-in", JOINED.address, JOINED.name)):
+        app.invited(app.leave(), invitation(device_line(name, address), ca=CA))
+        screen = app.see("Update " + second, UPDATE_JOINED, ADD)
+        for choice in ("Update " + second, UPDATE_JOINED, ADD):
+            check(screen.toggle(choice).checked == (choice == "Update " + chosen), "%s: wrong preselection of %s" % (name, choice))
+        app.seek(lambda s: s.usable("Update"), "Update for " + chosen)
+    app.invited(app.leave(), invitation(device_line("third-phone", "10.20.30.10/24"), ca=CA))
+    screen = app.see("Update " + second, UPDATE_JOINED, ADD)
+    for choice in ("Update " + second, UPDATE_JOINED, ADD):
+        check(not screen.toggle(choice).checked, "preselected although nothing decides: " + choice)
+    check(not screen.usable("Update") and not screen.usable("Join"), "the button can be used without a choice")
+    device.tap(screen.toggle(UPDATE_JOINED))
+    screen = app.see(REPLACE)
+    check(not screen.usable("Update"), "Update can be used for another device")
+
+
+def test_invite_connected(app):
+    """9.7: the page names the network that will be disconnected, and says that one could not be compared."""
+    device = app.device
+    home = app.with_networks(ALPHA)  # It was imported without a CA.
+    app.connect(ALPHA, home)
+    app.invited(device.screen(), invitation(INVITED_LINE, network=INVITED.name))
+    app.see(ALPHA.name + " will be disconnected", INCOMPARABLE)
+    check(device.tun(ALPHA.address), "the network was disconnected before Join")
+    app.press("Join")
+    wait_until(lambda: [a for t in device.tuns().values() for a in t if "." in a] == [INVITED.address], 15,
+               "only the tun device of the new network")
+    app.leave()
+    device.wait_screen(lambda s: s.toggle(INVITED.name).checked and not s.toggle(ALPHA.name).checked, 8,
+                       "the switches show the new network")
+
+
+def test_invite_check_refused(app):
+    """9.7: what an import refuses is not stored. It can be checked again."""
+    device = app.device
+    home = app.with_networks()
+    before = app.ids()
+    for line, message in ((check_line("check", ["0.0.0.0/0"], mtu=1279), "1280"), ("#crash check", "ended unexpectedly")):
+        app.open_scan(home)
+        app.pick(app.put_file(invitation(line, network=INVITED.name)))
+        app.type_password(PASSWORD)
+        screen = app.see(message, "Check again", SCAN_AGAIN)
+        check(not screen.usable("Join") and app.ids() == before and not device.tuns(), message + ": the network can be joined")
+        home = app.leave()
+
+    # The certificate becomes valid after some seconds, as if the clock was set.
+    def clock():
+        return int(device.shell("date +%s"))
+
+    begin = clock() + 45
+    app.open_scan(home)
+    app.pick(app.put_file(invitation("#valid-from %d" % begin, network=INVITED.name)))
+    app.type_password(PASSWORD)
+    screen = app.seek(lambda s: s.usable("Check again") or s.usable("Join"), "an answer of the check")
+    if screen.usable("Join"):
+        check(clock() >= begin, "a certificate that is not valid yet can be used")
+        raise Skip("the device is too slow, the certificate was already valid")
+    app.see("not valid yet")
+    check(app.ids() == before, "something was stored after a refusal")
+    wait_until(lambda: clock() > begin, 60, "the certificate is valid")
+    app.press("Check again")
+    app.press("Join")
+    wait_until(lambda: device.tun(JOINED.address), 15, "the tun device after the second check")
+    check(len(app.ids() - before) == 1, "the network was not stored after the second check")
+
+
+def test_invite_back(app):
+    """9.7: Back discards password and invitation, and the camera stays off."""
+    device = app.device
+    app.open_scan(app.with_networks())
+    before = app.ids()
+    text = invitation(network=SENT_NAME)
+
+    def by_button():
+        app.press("Back")
+
+    def by_key():
+        # If the keyboard is there, Android closes it first.
+        shown = "mInputShown=true" in device.shell("dumpsys input_method")
+        device.shell("input keyevent KEYCODE_BACK")
+        if shown:
+            time.sleep(1)
+            device.shell("input keyevent KEYCODE_BACK")
+
+    for back in (by_button, by_key):
+        app.pick(app.put_file(text))
+        app.enter(app.password_page().field("Password"), [PASSWORD])
+        back()
+        not_invited(app, app.first_page(), "Back from the password")
+        app.pick(app.put_file(text))
+        check(not only_field(app.password_page()).text, "the password is still there after Back")
+        app.type_password(PASSWORD)
+        app.result_page()
+        back()
+        not_invited(app, app.first_page(), "Back from the content")
+        check(app.ids() == before, "Back has stored something")
+    screen = app.open_scan(app.leave())
+    check(not screen.has(PROTECTED) and not screen.has(SENT_NAME), "something is left after leaving the pages")
+
+
+def test_invite_killed(app):
+    """9.7: neither the invitation nor its password is in Android's saved state."""
+    device = app.device
+    app.open_scan(app.with_networks())
+    before = app.ids()
+    text = invitation(network=SENT_NAME)
+
+    def end(what):
+        app.end_main_process()
+        app.launch()
+        screen = device.wait_screen(lambda s: any(n.package == APP and n.text for n in s.nodes), 15, "the app after its end")
+        time.sleep(1)
+        screen = device.screen()
+        check(not shows_result(screen) and not screen.has(SENT_NAME), what + ": the content has survived the end of the process")
+        check(not screen.has(PROTECTED), what + ": the invitation has survived the end of the process")
+        check(not any("EditText" in n.kind and n.text for n in screen.nodes), what + ": there is an input after the end of the process")
+        check(app.ids() == before and not device.tuns(), what + ": something was stored or connected")
+
+    app.pick(app.put_file(text))
+    app.enter(app.password_page().field("Password"), [PASSWORD])
+    end("with the password")
+    app.invited(app.leave(), text)
+    end("with the content")
+
+
+def test_invite_secrets(app):
+    """9.5, 9.7, 10: nothing of the invitation, its password and its keys is in the log or in readable files."""
+    device = app.device
+    screen = app.with_networks()
+    marks = ["bokinv1:", "invitekeymark", "inviteconfigmark", "invitepkimark"]
+    for one in (PASSWORD, WRONG_PASSWORD):
+        marks += [one, bare(one), one.lower()]
+    text = invitation(INVITED_LINE, "# inviteconfigmark", network=INVITED.name, keys="bok1:invitekeymark\n",
+                      pki={"ca": FOREIGN_CA, "cert": "stand-in cert", "key": "invitepkimark"})
+    name = app.put_file(text)
+    # The invitation as it is written, too.
+    marks.append(text[len("bokinv1:"):][:60])
+    begin = device.shell("date '+%m-%d %H:%M:%S.000'")
+
+    def look(moment):
+        found = app.places_of(marks)
+        check(not found, "%s, there is plain text in: %s" % (moment, found))
+        log = device.shell("logcat -d -b all -T '%s'" % begin, timeout=60)
+        check(log, "logcat cannot be read")
+        for mark in marks:
+            lines = [line for line in log.splitlines() if mark in line]
+            check(not lines, "%s, %s is in logcat: %s" % (moment, mark, lines[0][:200] if lines else ""))
+
+    app.open_scan(screen)
+    app.pick(name)
+    app.type_password(WRONG_PASSWORD)
+    app.see(NO_FIT)
+    look("after a wrong password")
+    app.type_password(PASSWORD)
+    app.result_page()
+    look("with the content on the screen")
+    app.press("Join")
+    wait_until(lambda: device.tun(INVITED.address), 15, "the tun device of the new network")
+    look("after the join")
+
+
+def test_invite_update_off(app):
+    """9.7: an update does not connect a network that is off. Equal times are no reason to ask."""
+    device = app.device
+    app.invited(app.with_joined(), invitation(check_line("check", ["198.51.100.0/24"]), ca=CA))
+    file = app.stored[JOINED.name]
+    digest = app.digest(file)
+    check(not app.device.screen().has(REPLACE), "the page asks although device and time are the same")
+    app.press("Update")
+    wait_until(lambda: app.digest(file) != digest, 10, "the update is stored")
+    stays(lambda: not device.tuns() and not app.wish(), 4, "the update has connected the network")
+    screen = app.leave()
+    check(not screen.toggle(JOINED.name).checked, "the switch is on after the update")
+    tun = app.connect(JOINED, screen)
+    check("198.51.100.0/24" in device.targets(tun, 4), "the network has the old settings")
+
+
+def test_invite_request_stays(app):
+    """9.7, 9.2: an open request for the same network stays open after an update, also after a new start."""
+    app.with_joined()
+    file = app.stored[JOINED.name]
+    code = device_code(app.renew(JOINED))
+    before, digest = app.ids(), app.digest(file)
+    app.invited(app.leave(), invitation(ca=CA))
+    app.press("Update")
+    wait_until(lambda: app.digest(file) != digest, 10, "the update is stored")
+    app.leave()
+    app.stop()
+    check(app.open().has(OPEN_RENEWAL), "the open request is not on the home screen any more")
+    check(app.ids() == before, "files after the update: %s" % sorted(app.ids()))
+    check(device_code(app.to_request(OPEN_RENEWAL)) == code, "the request has changed")
+
+
+def test_invite_screenshots(app):
+    """9.5: every page for invitations blocks screenshots."""
+    device = app.device
+    screen = app.with_networks()
+    if device.picture_is_blank():
+        raise Skip("a screenshot of the home screen is blank as well, so there is nothing to compare")
+
+    def blocked(page):
+        wait_until(device.picture_is_blank, 4, "the screenshot is blank: " + page)
+
+    app.open_scan(screen)
+    blocked("first page")
+    app.pick(app.put_file(invitation(network=INVITED.name)))
+    app.password_page()
+    blocked("password")
+    app.type_password(PASSWORD)
+    app.result_page()
+    blocked("content of the invitation")
+    app.leave()
+    wait_until(lambda: not device.picture_is_blank(), 4, "the home screen can be photographed again")
+
+
 USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, test_check_crash,
          test_full_tunnel, test_start_error, test_node_error, test_replace, test_replace_refused,
          test_quick_toggling, test_slow_start, test_replace_starting, test_crash_in_foreground,
          test_crash_in_background, test_crash_limit, test_disk,
          test_join, test_join_code, test_join_killed, test_reply_errors, test_join_secrets, test_renew,
-         test_renew_other_ca]
+         test_renew_other_ca,
+         test_invite, test_invite_file_refused, test_invite_errors, test_invite_update, test_invite_other_device,
+         test_invite_foreign, test_invite_check_refused, test_invite_back, test_invite_killed, test_invite_secrets]
 MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_discard,
         test_disconnect_while_waiting, test_notification_action,
         test_excluded_app, test_delete, test_consent, test_update,
         test_join_paste, test_join_kept, test_join_notification, test_join_screenshots, test_join_confirm,
         test_reply_refused, test_request_refused, test_request_questions, test_request_gone,
         test_request_remains, test_renew_off, test_renew_older, test_renew_refused_start,
-        test_renew_without_ca, test_delete_with_request]
+        test_renew_without_ca, test_delete_with_request,
+        test_invite_statements, test_invite_older, test_invite_choice, test_invite_connected, test_invite_update_off,
+        test_invite_request_stays, test_invite_screenshots]
 SLOWEST = [test_reboot]
 
 
@@ -2177,6 +2762,8 @@ def main():
     try:
         device.shell("pm clear " + APP)
         device.shell("pm grant %s android.permission.POST_NOTIFICATIONS" % APP)
+        # Without this, Android would ask in front of the page for invitations.
+        device.shell("pm grant %s android.permission.CAMERA" % APP)
         device.shell("appops set %s ACTIVATE_VPN allow" % APP)
         settings.change()
         results = [run_test(test, app) for test in tests]
@@ -2189,7 +2776,7 @@ def main():
             settings.restore()
             device.shell("am force-stop " + APP)
             device.shell("pm clear " + APP)
-            device.shell("appops set %s ACTIVATE_VPN default; rm -f %s" % (APP, DUMP))
+            device.shell("appops set %s ACTIVATE_VPN default; rm -f %s %s/bok-test-*" % (APP, DUMP, DOWNLOADS))
         except Fail as error:
             print("the device could not be restored completely: %s" % error)
     print("%d passed, %d failed, %d skipped, %.0f s" % (

@@ -111,6 +111,29 @@ class NetworkStoreTest {
         assertEquals(setOf("com.example.b", "com.example.c"), loaded.network.excludedApps)
     }
 
+    /** Section 9.2: the fields for a renewal and for the comparison with an invitation. */
+    @Test
+    fun originAndDeviceAreStored() {
+        fun joined(addresses: List<String>?) = network().let {
+            Network(
+                it.id, it.name, it.config, it.keys, it.pki, it.notAfter, it.allTraffic, it.routes, it.dnsServers, it.excludedApps,
+                created = "2026-12-30T00:00:00Z", renewedBy = null, deviceName = "phone", addresses = addresses,
+            )
+        }
+        for (addresses in listOf(listOf("10.20.30.7/24", "2001:db8::7/64"), null)) {
+            store().save(joined(addresses))
+            for (network in listOf(joined(addresses), joined(addresses).withExcludedApps(setOf("com.example.b")))) {
+                store().save(network)
+                assertFound(network)
+                val loaded = (store().load(idA) as Loaded.Found).network
+                assertEquals("2026-12-30T00:00:00Z", loaded.created)
+                assertEquals(null, loaded.renewedBy)
+                assertEquals("phone", loaded.deviceName)
+                assertEquals(addresses, loaded.addresses)
+            }
+        }
+    }
+
     @Test
     fun noPlainTextInAnyFile() {
         val mark = "mark" + UUID.randomUUID().toString().replace("-", "")

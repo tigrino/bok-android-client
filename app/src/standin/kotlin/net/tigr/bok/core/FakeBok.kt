@@ -50,7 +50,8 @@ private class FakeBok : BokCore {
     }
 
     // MOCK-UP. Like enrollOpen, with the prefix bokinv1. The field "password" makes a password necessary,
-    // and the field "signed_by" is the CA in the result, too, because the next invitation is compared with it.
+    // and the field "refuse" is the code of an error after the password, or "crash". A test that compares the next
+    // invitation with this one has to set the CA in "pki" as well as "signed_by".
     override fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?): String {
         val word = invitation.trim().removePrefix("bokinv1:")
         if (word == invitation.trim()) return refusal("format")
@@ -60,7 +61,7 @@ private class FakeBok : BokCore {
         if (wanted.isEmpty() && !scanned) return refusal("not_encrypted")
         if (wanted.isNotEmpty() && password == null) return refusal("password_needed")
         if (wanted.isNotEmpty() && !sameCheck(password.orEmpty(), wanted)) return refusal("password_wrong")
-        return enrollOpen("", "bokrep1:$word", knownCa)
+        return enrollOpen("", "bokrep1:" + own.optString("refuse").ifEmpty { word }, knownCa)
     }
 
     // MOCK-UP. "bokrep1:CODE" is refused with this code, "bokrep1:crash" ends the process, every other

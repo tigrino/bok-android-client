@@ -21,7 +21,7 @@ removes a file or section.
 | `app/src/library/` | Connection to the library (JNI), for debug and release builds |
 | `app/src/standin/` | Stand-in for the library, only for `test/device/run.py`, never published |
 | `app/src/test/`, `app/src/androidTest/` | Unit tests, tests inside the app on a device. Written from `doc/DESIGN.md`, not from the code |
-| `test/device/` | Tests of the installed app from outside, through adb, and scripts that make throwaway networks and replies |
+| `test/device/` | Tests of the installed app from outside, through adb, and scripts that make throwaway networks, replies and invitations |
 | `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/` | Build settings, versions and checksums of tools and libraries |
 | `doc/icon.svg` | The icon of Bok, for this project and others. The app has its own copy as vector drawables in `app/src/main/res/` |
 | `fastlane/` | Icon and texts for F-Droid |
