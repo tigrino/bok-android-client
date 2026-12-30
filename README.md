@@ -1,5 +1,7 @@
 # Bok for Android
 
+<img src="doc/icon.svg" alt="Icon of Bok: a bright mesh in a dark cloud" width="128" align="right">
+
 An Android app for [Bok](https://github.com/tigrino/bok), a mesh VPN that does not look like
 one. Bok is [Nebula](https://github.com/slackhq/nebula) with a disguise: the packets that
 nodes exchange look like random data, so that filters which search for known VPN protocols

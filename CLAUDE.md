@@ -23,6 +23,8 @@ removes a file or section.
 | `app/src/test/`, `app/src/androidTest/` | Unit tests, tests inside the app on a device. Written from `doc/DESIGN.md`, not from the code |
 | `test/device/` | Tests of the installed app from outside, through adb, and scripts that make throwaway networks and replies |
 | `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/` | Build settings, versions and checksums of tools and libraries |
+| `doc/icon.svg` | The icon of Bok, for this project and others. The app has its own copy as vector drawables in `app/src/main/res/` |
+| `fastlane/` | Icon and texts for F-Droid |
 | `CLAUDE.md` | This map |
 | `LICENSE` | MIT licence |
 | `.gitignore` | Excludes local files, signing keys, key material, captures, logs and build output |
