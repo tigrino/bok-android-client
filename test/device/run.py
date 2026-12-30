@@ -483,8 +483,14 @@ class App:
         self.device.shell("; ".join(commands), timeout=60)
 
     def hide_keyboard(self):
-        """Switches the input methods off if a keyboard appears in spite of the setting."""
+        """Switches the input methods off if a keyboard appears in spite of the setting. Only on an
+        emulator: a script that ends too early would leave a real device without a keyboard."""
         if self.keyboards is not None:
+            return
+        if "1" not in (self.device.shell("getprop ro.kernel.qemu"), self.device.shell("getprop ro.boot.qemu")):
+            time.sleep(0.5)
+            if "mInputShown=true" in self.device.shell("dumpsys input_method"):
+                self.device.shell("input keyevent 111")  # Escape closes only the visible keyboard.
             return
         time.sleep(0.5)
         self.keyboards = ([], "null")
