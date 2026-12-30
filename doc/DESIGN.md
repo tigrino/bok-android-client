@@ -28,6 +28,7 @@ marked *planned* are not implemented yet.
 | Somebody with a copy of the storage or a backup | Networks are encrypted with a key in the Android Keystore, backups are switched off |
 | Somebody who sees the screen or the list of recent apps | Pages with secrets block screenshots, secret fields are masked |
 | An imported file | Size limit, check in an isolated process without network access, everything the configuration takes over is shown before it is saved (section 8.1) |
+| Somebody who replaces a request or a reply on its way | Codes that are read out by telephone, the known CA for a renewal (section 9) |
 | An observer of the network | Matter of Bok |
 
 Not covered: a compromised system, root access, somebody who can use the unlocked device, and an
@@ -492,33 +493,182 @@ whenever the app becomes visible. Every switch and check box has a label for scr
 
 ## 9. Joining a network (*planned*)
 
-The library creates a request with `bok_enroll_request` and opens the reply with
-`bok_enroll_open`. `bok_version` must contain `"enroll": 1`.
+The device creates its own keys. The administrator answers its request with `bok enroll`. Formats,
+encryption and codes are described in section 13 of `doc/DESIGN.md` in the Bok repository.
 
-1. The app stores the secret `state` of every open request encrypted, together with the network it
-   was made for in case of a renewal. It is deleted when its reply has been stored or the user
-   discards the request.
-2. The request is shown as QR code and text, with its code of four groups. The administrator types
-   this code into the command. A hint says that a request or reply sent by mail or messenger
-   shows the provider that Bok is used, and that the QR codes avoid this. Sharing or copying
-   contains only the request, never its code, and the code cannot be copied: whoever replaces the
-   request on its way could replace the code in the same message as well.
-3. The reply comes from a QR code, a file or a pasted text.
-4. *First enrolment:* the app shows the name of the network and asks the user to **type** the code of
-   the CA, obtained from the administrator by telephone or in person. It does not display the
-   expected code before. Upper and lower case, spaces and hyphens do not matter, O counts as 0, I and
-   L as 1. Until the code fits, the result is only kept in memory.
-5. *Renewal:* the app passes the stored CA as `known_ca`. If the reply comes from another CA, it is
-   refused, and the app does not offer to continue as a first enrolment. The new `ca` replaces the
-   stored one completely. The result says in the field `known` whether it was checked against
-   `known_ca`. Without it, the code of the CA has to be typed. Deleting a network and joining it
-   again as new is possible, for example if a CA key was stolen, but the app does not suggest it as
-   the answer to a refused reply, because that is what the sender of a false reply wants.
-6. The time `created` is stored with the network. If the network already has settings with a later
-   time, the app shows both times and asks.
-7. The app calls `check`, shows what section 8.1 demands with the same confirmations, and stores the
-   network. A result that `check` refuses is never stored, whatever the reason.
-8. New network keys arrive in the same way, with a new request.
+### 9.1 Library
+
+```kotlin
+interface BokCore {
+    fun enrollRequest(name: String): String
+    fun enrollOpen(state: String, reply: String, knownCa: String?): String
+}
+```
+
+Both run in `:check` through `ICheck`, like the check of an import: a reply comes from outside, and the
+main process never loads the library. They are refused with the code `internal` if `version` does not
+contain `"enroll": 1`. A process that ends or does not answer within 20 seconds counts as an error. **After
+every error the request stays open and unchanged.** The node key is always a new one, so `node_key` is
+NULL. The library therefore cannot know whether a request renews a network: the app has to
+remember it and to pass `knownCa`.
+
+```kotlin
+sealed interface RequestResult {
+    data class Created(val request: String, val check: String, val state: String) : RequestResult
+    data class Failed(val code: String, val error: String) : RequestResult
+    companion object { fun parse(text: String): RequestResult }
+}
+sealed interface ReplyResult {
+    data class Opened(val network: String, val caCheck: String, val known: Boolean, val created: String,
+        val config: String, val keys: String, val pki: String) : ReplyResult
+    data class Failed(val code: String, val error: String) : ReplyResult
+    companion object { fun parse(text: String): ReplyResult }
+}
+fun sameCheck(typed: String, expected: String): Boolean
+```
+
+- The parsers never throw. A text without `error` that lacks a field or has one of a wrong type gives
+  `Failed` with the code `internal`. `toString` of these classes contains no secret.
+- Codes of a request are `name`, `key` and `internal`, those of a reply `format`, `version`, `other_device`,
+  `other_ca`, `ca` and `internal`. Every other code becomes `internal`.
+- `network` and `error` are cleaned as in section 3.1. All other texts are kept exactly.
+- All texts except `network` must not be empty. `known` must be a boolean. `created` must be a time
+  like `2026-12-30T00:00:00Z`, and times are compared as moments, not as texts. `pki` is the JSON text of the
+  object, whose `ca`, `cert` and `key` must be texts that are not blank.
+- A zero byte is refused before the library is called: in a name with the code `name`, in a reply with
+  `format`, otherwise with `internal`.
+- `sameCheck` removes white space and hyphens from both texts, converts them to upper case, reads O as
+  0, I and L as 1. It is true if both then have 16 characters and are equal.
+
+### 9.2 Storage
+
+```kotlin
+class Request(val id: String, val renewal: Boolean, val name: String, val request: String,
+    val check: String, val state: String, val asked: Long, val networkCode: String? = null)
+/** Without a secret. */
+data class RequestSummary(val id: String, val renewal: Boolean, val name: String, val asked: Long)
+data class RequestListing(val requests: List<RequestSummary>, val lost: Int, val unavailable: Int)
+class RequestStore(context: Context) {
+    fun list(): RequestListing
+    fun load(id: String): Request?      // null if it is missing or cannot be read
+    fun save(request: Request)          // throws IOException, KeyMissingException
+    fun delete(id: String)
+    fun deleteLost()
+}
+```
+
+- **The id of a renewal is that of its network**, a new network gets the id of its request. So there is
+  at most one renewal for each network, and a file is always replaced as a whole. There is also at most one
+  request for a new network: `save` deletes another one after it has stored the new one.
+- A request that replaces another one is only made after a question, because replies to the old one are
+  then lost.
+- `asked` is the time of the request in milliseconds since 1970, `networkCode` the code of the network, if the user has typed
+  it already. `list` is sorted by `asked`.
+- Requests are files like networks (section 4), encrypted with the same key, in a directory of their own.
+  The text `request:` and the id are authenticated with the content, so that a request can never be read as a
+  network. For networks it remains the id alone.
+- The key is created only if neither a network nor a request is stored. `KeyMissingException` and the
+  removal of unreadable files cover both kinds.
+- `Network` gets two fields, null after an import and if they are missing in a stored file: `created`, the
+  time in the reply, and `renewedBy`, the `check` of the request it comes from.
+- **Remains after a crash:** `list` deletes a request for a new network if a network with its id exists, and a
+  renewal if `renewedBy` of its network equals its `check`. Its result was stored, only the deletion is missing.
+- Deleting a network deletes its request first. A renewal whose network is missing or lost can only be
+  discarded, it never becomes a request for a new network. If the network is only unavailable, the page
+  says to try again later.
+
+### 9.3 Request
+
+1. The user enters a name for the device: 1 to 64 characters, no invisible ones. Spaces at both ends are
+   removed. The model is suggested, for a renewal the name in the present certificate, because rules of
+   the network can depend on it. The library decides whether the name is allowed.
+2. The request is stored first. Only then does the page show it. If storing fails, it shows the
+   error and no request, because the administrator could otherwise answer one whose keys are lost.
+3. The page of an open request shows at any time, also after a restart of the app:
+   - the request as QR code, *Share* and *Copy*, both without the code
+   - the code of the device
+   - the steps: "1. Send the request to your administrator. 2. Call the administrator yourself, on a number
+     that you already have. 3. Read out the code of your device, and type the code of the network that they
+     read to you. 4. When the reply has arrived, come back here and tap *Open reply*."
+   - the field *Code of the network*, for a new network only. It can be filled in during this call, before
+     the reply exists, and is stored with the request
+   - *Open reply* and *Discard*, the latter after a question, because a reply is then useless
+4. The code of the device cannot be copied or shared, and the page blocks screenshots: whoever replaces
+   the request on its way could replace the code in the same message.
+5. The page mentions that a request sent by mail or messenger shows the provider that Bok is used, and
+   that the QR code avoids this.
+
+The home screen shows open requests. "Join a network" is offered there beside the import, *Renew
+certificate* always on the page of a network, since new network keys and a change of the CA arrive in the same
+way. The hints for `SOON` and `EXPIRED` lead there. If a request is already open, they lead to it.
+
+### 9.4 Reply
+
+A reply is read from a file or pasted. More than 64 KiB are refused before the library is called.
+
+| Step | New network | Renewal |
+|---|---|---|
+| 1. Open | `knownCa` is null. If `known` is true, that is an error | `knownCa` is `ca` from the stored `pki`. If `known` is false, the reply is refused like `other_ca` |
+| 2. Origin | The code of the network is compared. If none was typed yet, the page asks for it | - |
+| 3. Time | - | If the `created` of the stored network is later, the page shows both times and asks. "No" leaves the request open. Equal times or a missing one are no reason to ask |
+| 4. Check | `check` in `:check`. Everything that an import refuses is refused here, also a small MTU (section 5.2). Results and confirmations as in section 8.1 | the same |
+| 5. Store | The name of the network is suggested and can be changed. It must not be empty. If a network with this name exists, the page says that this is another one | Id, name and the apps outside the VPN stay, everything else is replaced. If the network does not exist any more, nothing is stored |
+| 6. End | The request is deleted. The page says that the network is ready and offers to switch it on | The request is deleted, and the network is connected again (see below) |
+
+**Code of the network.** It is the only protection against a false reply at the first join.
+
+- The page says: "Call the administrator yourself, on a number that you already have. Never use a code that
+  came with the reply, in a message, or from somebody who called you."
+- The field offers no paste. The page never shows the expected code.
+- The name of the network is only shown when the code fits, because the sender chooses it and could write
+  instructions into it.
+- If the code does not fit, the page says so. The user can correct it as often as necessary. The page adds:
+  "If it still does not fit, the reply is not from your administrator. Do not continue."
+- If the user types the code of the device instead, the page says that this is the code of this device.
+
+**Leaving the page.** Until step 5 the result exists only in memory. Changing to another app, for example
+to telephone, the screen lock and a rotation keep it. *Back* discards it. If Android ends the process, the
+page of the request appears again, and the reply has to be opened again.
+
+**Time.** `created` is always shown, with the advice to use the latest one if there are several replies. It is
+what the computer of the administrator said, and is not compared with the clock of the device.
+
+**Connecting again after a renewal.** The app tells the service that the network has changed. If this network is
+connected, being connected or waiting after a crash, the service starts it again as in section 5.1.
+Otherwise it does nothing, so that a disconnection just before is respected (section 5.3). If step 2 of
+section 5.1 refuses the new settings, the old node goes on and the reason is shown. After a later error the
+VPN is off (section 5.5).
+
+**Without a CA.** If the stored `pki` contains no `ca`, because the configuration of an import contains it, a renewal
+is not possible. The page says that the network can be joined as a new one instead.
+
+| Code | What the page says |
+|---|---|
+| `format` | The reply is damaged or incomplete. Copy only the text that begins with `bokrep1:`, or use the file |
+| `version` | App and administrator use different versions. Update only from where you installed the app |
+| `other_device` | The reply belongs to another request, perhaps to an older one of this device |
+| `other_ca`, new network | The signature is wrong. Do not use this reply, call the administrator |
+| `other_ca`, renewal | The reply does not come from this network. Call the administrator, on a number that you already have |
+| `ca` | The stored CA cannot be used for a renewal |
+| `internal` | An internal error, with the text of the library |
+
+After `other_ca` in a renewal the page offers neither to try without the known CA nor to delete the network,
+because this is what the sender of a false reply wants. Deleting and joining as new remains possible as
+an action of its own.
+
+### 9.5 Protection of the pages
+
+- The pages for joining and import block screenshots. On Android 12 and newer they also hide windows of other apps
+  (`setHideOverlayWindows`), which could cover the code of the device with another one.
+- Nothing of a request or a reply is written into the log or into Android's saved state.
+- `MainActivity` does not accept requests or replies through intents.
+
+### 9.6 QR codes
+
+The QR code of the request is drawn with ZXing (Apache licence). Reading replies with the camera is a later
+step: it needs a camera library and a permission, and files and pasted texts already cover it. The scanner
+will need a resolution that is sufficient for codes with 177 modules, and a hint if the user scans a request instead
+of a reply.
 
 ## 10. Log
 
@@ -533,8 +683,8 @@ contain addresses, among them those of lighthouses, so the app warns before shar
 
 | Kind | Covers |
 |---|---|
-| Unit tests on the computer | Functions and classes of sections 3, 5.2, 6 (`restartDelay`) and 7, and the JSON of section 4 |
-| Tests on a device or emulator | Sections 4, 5, 6 and 8 with a real Keystore and VPN service |
+| Unit tests on the computer | Functions and classes of sections 3, 5.2, 6 (`restartDelay`), 7 and 9.1, and the JSON of sections 4 and 9.2 |
+| Tests on a device or emulator | Sections 4, 5, 6, 8 and 9 with a real Keystore and VPN service |
 | With the library on a device or emulator | Section 3: every function through JNI, repeated starts, descriptors, the library in the isolated process |
 | With a Bok node, *planned* | Traffic, change of the network, sleep, battery, ARM devices, the added default route of section 5.2 |
 
@@ -553,6 +703,7 @@ Gaps:
 - Before the first unlock after a restart, there is no VPN, because the keys are not available.
 - Android has no split DNS for VPN apps. With DNS servers, all names of the apps inside the VPN go
   to them, whatever `matchDomains` says.
+- After a renewal the previous settings are gone. If the new ones do not work, another request is needed.
 - Without DNS servers in the configuration, names are looked up in the network below, also with a full
   tunnel.
 
@@ -565,3 +716,10 @@ Remaining risks:
   VPN".
 - Host names of lighthouses are looked up outside the VPN.
 - The `firewall` section of the configuration decides which other nodes can reach this device.
+- Joining (section 9) is only as safe as the call: whoever accepts a code from a message, or from a stranger
+  who calls, can end up in the network of an attacker.
+- Before Android 12, another app with the permission to draw over others can cover the code of the
+  device.
+- Whoever transports a reply can hold it back. The time in a reply only leads to a question, so a user
+  can accept an old one.
+- The provider of a mail or messenger service sees the name of the device in a request, and that Bok is used.
