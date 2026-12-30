@@ -887,6 +887,7 @@ The text `stored` of the library is kept for each network in a file of its own i
 - **Only `:vpn` writes and only one thread does it,** the one that starts and ends nodes. It reads the text from the library after kind 3, once after `startNames`, and after a node has ended, always before the next
   one is started. The answer contains in `node` the fingerprint of the certificate of its node. It is stored only if this is the certificate
   of the network. The order and this comparison both prevent that the list of one network is stored for another.
+- The fingerprint of the network comes from `certificate.fingerprint` of `check`.
 - The stored list is read after the last one was written. It is written only if it has changed, at most once in 10 seconds, and the last one before the service ends.
 - `:vpn` never creates the key, and writes only for a network that still exists. Lists count neither for the creation of the key nor for lost networks (section 4). The main process
   removes the list with its network, and lists whose network has no file. It never touches unfinished files of `:vpn`.
