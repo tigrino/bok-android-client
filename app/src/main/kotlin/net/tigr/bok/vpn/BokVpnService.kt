@@ -47,7 +47,10 @@ import net.tigr.bok.data.Network as StoredNetwork
  * ordered earlier are finished.
  */
 class BokVpnService : VpnService() {
-    private class Run(val id: String, val name: String)
+    private class Run(val id: String, val name: String) {
+        /** The network was stored with other settings while another one was being connected. */
+        var outdated = false
+    }
 
     private val starter = Executors.newSingleThreadScheduledExecutor()
     private val stopper = Executors.newSingleThreadExecutor()
@@ -115,6 +118,16 @@ class BokVpnService : VpnService() {
             return START_NOT_STICKY
         }
         val requested = intent?.getStringExtra(EXTRA_ID)
+        val changed = intent?.action == ACTION_CHANGED
+        // A new instance knows only from the wish of a crashed one what is meant to be connected.
+        val meant = Node.currentId ?: wish.id
+        if (changed && meant != requested) {
+            // The user has disconnected or switched to another network meanwhile. If that one fails, the
+            // node of this network goes on, see failed().
+            current?.let { if (it.id == requested) it.outdated = true }
+            if (meant == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val delay = intent?.getLongExtra(EXTRA_DELAY, 0) ?: 0
         // Without an id, Android itself starts the VPN. It does so more than once after booting.
         val again = requested == null && (starting || current != null)
@@ -134,15 +147,17 @@ class BokVpnService : VpnService() {
             return START_NOT_STICKY
         }
         if (launching) stopper.execute(::stopNode) // Ends the start of the overtaken wish.
+        // A change of the network is no new command of the user, who may have given one since.
+        val given = if (changed) wish.command else intent?.getLongExtra(EXTRA_COMMAND, command()) ?: command()
         try {
-            wish.set(id, owner, intent?.getLongExtra(EXTRA_COMMAND, command()) ?: command())
+            wish.set(id, owner, given)
         } catch (e: IOException) {
             failed(number, id, getString(R.string.error_storage))
             return START_NOT_STICKY
         }
         starting = true
         Node.currentId = id
-        lastError.clear()
+        if (intent?.hasExtra(EXTRA_KEEP_ERROR) != true) lastError.clear()
         notifications.clearEnded()
         if (!guarded) guarded = bindService(GuardService.intent(this, owner), guard, Context.BIND_AUTO_CREATE)
         starter.schedule({ connect(id, number) }, delay, TimeUnit.MILLISECONDS)
@@ -304,6 +319,8 @@ class BokVpnService : VpnService() {
             try {
                 wish.set(previous.id, owner, command())
                 showNotification(previous.name)
+                // Not after a refusal of the new settings themselves, that would never end.
+                if (previous.outdated && previous.id != id) startService(changedIntent(this, previous.id).putExtra(EXTRA_KEEP_ERROR, true))
             } catch (e: IOException) {
                 // The node goes on, but is not restarted after a crash.
                 wish.clear()
@@ -382,6 +399,8 @@ class BokVpnService : VpnService() {
 
     companion object {
         private const val ACTION_DISCONNECT = "net.tigr.bok.DISCONNECT"
+        private const val ACTION_CHANGED = "net.tigr.bok.CHANGED"
+        private const val EXTRA_KEEP_ERROR = "keep_error"
         private const val EXTRA_ID = "id"
         private const val EXTRA_DELAY = "delay"
         private const val EXTRA_COMMAND = "command"
@@ -410,6 +429,18 @@ class BokVpnService : VpnService() {
             lastCommand = command()
             start(context, id, 0, lastCommand)
         }
+
+        /**
+         * The network was stored with other settings. If it is meant to be connected, the service
+         * connects it again. Without a wish there is no need to start the service: a start that is
+         * still on its way loads the new settings.
+         */
+        fun changed(context: Context, id: String) {
+            if (Wish(context).id != null) context.startService(changedIntent(context, id))
+        }
+
+        private fun changedIntent(context: Context, id: String) =
+            Intent(context, BokVpnService::class.java).setAction(ACTION_CHANGED).putExtra(EXTRA_ID, id)
 
         /**
          * Starts the VPN without the user, if Android allows it and the app is still confirmed as

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Tests of the installed app of the build type "standin" from outside: as a user of the screens,
-and as an observer of the device. They follow doc/DESIGN.md, sections 5, 6 and 8.
+and as an observer of the device. They follow doc/DESIGN.md, sections 5, 6, 8 and 9.
 
-    run.py SERIAL             the usual tests, about four minutes
+    run.py SERIAL             the usual tests
     run.py SERIAL --all       also the slower and less important ones
     run.py SERIAL --reboot    also always-on VPN after a restart of the device
     run.py SERIAL NAME...     only these tests
@@ -17,6 +17,7 @@ each test.
 """
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -87,6 +88,56 @@ SLOW = Net("net-slow", ["#start-delay %d" % SLOW_SECONDS])
 OTHER_ROUTES = Net("net-routes", [check_line("recheck", ["198.51.100.0/24"])])
 OTHER_DNS = Net("net-dns", [check_line("recheck", [], ["198.51.100.53"])])
 
+# Joining a network
+
+JOIN = "Join a network"
+RENEW = "Renew certificate"
+DEVICE_NAME = "Name for this device"
+CREATE = "Create request"
+DEVICE_CODE = "Code of your device"
+NETWORK_CODE = "Code of the network"
+OPEN_REPLY = "Open reply"
+DISCARD = "Discard"
+REPLY = "Reply"
+NETWORK_NAME = "Name of the network on this device"
+OPEN_JOIN = "Open request to join a network"
+OPEN_RENEWAL = "Open request to renew"
+NO_FIT = "does not fit"
+READY = "is ready"
+RENEWED = "new certificate and settings are stored"
+
+# What the stand-in returns, if a reply does not replace it.
+CODE = "7W2T-K3N7-R1QP-EB95"
+WRONG_CODE = "7W2T-K3N7-R1QP-EB96"
+CA = "stand-in ca"
+JOINED = Net("stand-in-net", [])
+
+SENT_NAME = "name-in-reply"
+NEW_ADDRESS = "10.20.30.5/24"
+NEW_ADDRESS_LINE = check_line("check", []).replace(JOINED.address, NEW_ADDRESS)
+
+
+def reply(*lines, **fields):
+    """A reply for the stand-in. lines: added to the configuration, fields: replace those of the result."""
+    if lines:
+        fields["config"] = "\n".join(["bok: {}", *lines, ""])
+    return "bokrep1:" + base64.b64encode(json.dumps(fields, separators=(",", ":")).encode()).decode()
+
+
+def bare(code):
+    """A code without separators, and with the confusions that section 9.1 allows undone."""
+    return re.sub(r"[\s-]", "", code).upper().translate(str.maketrans("OIL", "011"))
+
+
+def device_code(screen):
+    """The code of the device on the page of a request, or None."""
+    for node in screen.nodes:
+        for text in (node.text, node.description):
+            found = re.search(r"\b[0-9A-HJKMNP-TV-Z](?:[\s,-]*[0-9A-HJKMNP-TV-Z]){15}\b", text)
+            if found and "EditText" not in node.kind:
+                return re.sub(r"[\s,-]", "", found.group())
+    return None
+
 
 class Fail(Exception):
     pass
@@ -152,6 +203,9 @@ class Device:
         self.run("root")
         self.run("wait-for-device", timeout=60)
         wait_until(lambda: self.shell("id -u") == "0", 20, "adb runs as root")
+
+    def is_emulator(self):
+        return "1" in (self.shell("getprop ro.kernel.qemu"), self.shell("getprop ro.boot.qemu"))
 
     def pid(self, process):
         found = self.shell("pidof " + process).split()
@@ -281,6 +335,12 @@ class Device:
     def tap(self, node):
         self.shell("input tap %d %d" % node.center())
 
+    def scroll(self, screen, down):
+        width, height = screen.size()
+        start, end = (70, 35) if down else (35, 70)
+        self.shell("input swipe %d %d %d %d 400" % (width // 2, height * start // 100,
+                                                    width // 2, height * end // 100))
+
     def picture_is_blank(self):
         """True if a screenshot shows nothing, or if Android refuses to make one."""
         data = self.run("exec-out", "screencap 2>/dev/null")
@@ -338,6 +398,9 @@ class Screen:
                 add(child, node)
 
         add(root, None)
+
+    def size(self):
+        return max(n.right for n in self.nodes), max(n.bottom for n in self.nodes)
 
     def texts(self):
         return [t for n in self.nodes for t in (n.text, n.description) if t]
@@ -419,12 +482,14 @@ class App:
         self.device.as_app("rm -rf %s; cp -R no_backup %s" % (BASE, BASE))
 
     def open(self):
-        self.device.shell("am start -W -n %s/.ui.MainActivity" % APP)
+        """Like a tap on the icon of the app. A start without action and category is another one for
+        Android: it is that of the notification, and could hide a second instance."""
+        self.device.shell("am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+                          "-f 0x10200000 -n %s/.ui.MainActivity" % APP)
         return self.home()
 
     def home(self):
-        return self.device.wait_screen(
-            lambda s: s.button("Import network") and not s.has(CONFIG), 15, "the home screen is shown")
+        return self.device.wait_screen(on_home, 15, "the home screen is shown")
 
     def with_networks(self, *nets):
         """Home screen of an app that is not connected and has at least these networks."""
@@ -545,6 +610,207 @@ class App:
         self.stored[net.name] = new[0]
         self.keep()
 
+    # Pages for joining
+
+    def seek(self, probe, what, seconds=25):
+        """Like wait_screen, but it also scrolls after a moment, because these pages can be long."""
+        begin = time.monotonic()
+        last, down = None, True
+
+        def look(screen):
+            nonlocal last, down
+            if probe(screen):
+                return True
+            if time.monotonic() - begin > 2:
+                texts = screen.texts()
+                if texts == last:  # The end of the page.
+                    down = not down
+                last = texts
+                self.device.scroll(screen, down)
+            return False
+
+        return self.device.wait_screen(look, seconds, what)
+
+    def see(self, *texts):
+        """Waits until each of these texts was on the screen. Returns the last screen."""
+        missing = set(texts)
+
+        def look(screen):
+            missing.difference_update([t for t in missing if screen.has(t)])
+            return not missing
+
+        return self.seek(look, "the page shows: " + " / ".join(texts))
+
+    def press(self, text):
+        """Taps a button as soon as it can be used. Returns the screen before the tap."""
+        screen = self.seek(lambda s: s.usable(text), "the button %s can be used" % text)
+        self.device.tap(screen.button(text))
+        return screen
+
+    def ids(self):
+        """Files of networks and requests."""
+        return {f for f in self.files() if file_id(f)}
+
+    def digest(self, file):
+        return self.device.as_app("md5sum " + shlex.quote(file))
+
+    def open_join(self, screen):
+        self.device.tap(screen.button(JOIN))
+        return self.device.wait_screen(lambda s: s.has(DEVICE_NAME), 10, "the page asks for a name for the device")
+
+    def create_request(self, name=None):
+        """Creates a request on the page that asks for the name. Returns the page of the request."""
+        if name:
+            self.fill({DEVICE_NAME: [name]})
+        self.press(CREATE)
+        return self.request_page()
+
+    def request_page(self):
+        return self.seek(lambda s: device_code(s) and not s.has(REPLY),
+                         "the page of the request with the code of the device")
+
+    def renew(self, net):
+        """Creates a request from the home screen to renew a network. Returns the page of the request."""
+        self.open_page(net)
+        self.press(RENEW)
+        self.device.wait_screen(lambda s: s.has(DEVICE_NAME) and s.field(DEVICE_NAME).text == "stand-in", 25,
+                                "the name in the certificate is suggested")
+        return self.create_request()
+
+    def type_code(self, code):
+        """Types the code of the network like a person: each character is an input of its own."""
+        for _ in range(2):
+            screen = self.seek(lambda s: s.has(NETWORK_CODE), "the field for the code of the network")
+            field = screen.field(NETWORK_CODE)
+            self.device.tap(field)
+            self.hide_keyboard()
+            commands = []
+            if field.text:
+                count = len(field.text) + 2
+                commands.append("input keyevent" + " 67" * count)
+                commands.append("input keyevent" + " 112" * count)
+            commands += ["input text " + shlex.quote(character) for character in code]
+            if commands:
+                self.device.shell("; ".join(commands), timeout=90)
+            screen = self.device.screen()
+            if screen.has(NETWORK_CODE) and bare(screen.field(NETWORK_CODE).text) == bare(code):
+                return screen
+        raise Fail("the code of the network cannot be typed")
+
+    def compare(self, code):
+        """Types the code of the network on the page of an opened reply."""
+        screen = self.type_code(code)
+        if screen.button("Compare"):
+            self.press("Compare")
+
+    def open_reply_page(self):
+        screen = self.seek(lambda s: s.has(REPLY) or s.usable(OPEN_REPLY), "a way to open a reply")
+        if not screen.has(REPLY):
+            self.device.tap(screen.button(OPEN_REPLY))
+            screen = self.seek(lambda s: s.has(REPLY), "the field for the reply")
+        return screen
+
+    def open_reply(self, text):
+        """Enters a reply and opens it, from the page of the request or of the reply. Returns the
+        screen before the reply is opened."""
+        self.open_reply_page()
+        self.fill({REPLY: [text]})
+        return self.press(OPEN_REPLY)
+
+    def can_be_saved(self):
+        return self.seek(lambda s: s.usable("Save"), "the content of the reply can be saved")
+
+    def store(self):
+        """Saves the content of a reply, and waits until the page says that it was stored."""
+        self.press("Save")
+        return self.seek(lambda s: s.has(READY) or s.has(RENEWED), "the page says that all is stored")
+
+    def leave(self):
+        """Goes to the home screen from any page."""
+        for _ in range(6):
+            screen = self.device.wait_screen(lambda s: on_home(s) or s.button("Done") or s.button("Back"), 10,
+                                             "a way to the home screen")
+            if on_home(screen):
+                return screen
+            self.device.tap(screen.button("Done") or screen.button("Back"))
+        return self.home()
+
+    def to_request(self, text=OPEN_JOIN):
+        """Goes to the page of an open request, back from a page behind it or from the home screen."""
+        for _ in range(6):
+            screen = self.device.wait_screen(
+                lambda s: on_home(s) or s.has(DEVICE_CODE) or s.button("Back"), 10, "a way to the request")
+            if on_home(screen):
+                screen = self.device.wait_screen(lambda s: s.has(text), 6, "the open request on the home screen")
+                self.device.tap(screen.label(text))
+                return self.request_page()
+            if screen.has(DEVICE_CODE) and not screen.has(REPLY):
+                return self.request_page()
+            self.device.tap(screen.button("Back"))
+        return self.request_page()
+
+    def with_joined(self, *others):
+        """Like with_networks, with a network that has joined with the default reply of the stand-in."""
+        if JOINED.name in self.broken:
+            raise Fail("the first join has failed: " + self.broken[JOINED.name])
+        screen = self.with_networks(*others)
+        if JOINED.name in self.stored:
+            return screen
+        try:
+            before = self.ids()
+            self.open_join(screen)
+            self.create_request()
+            self.type_code(CODE)
+            self.open_reply(reply())
+            self.can_be_saved()
+            self.store()
+            self.leave()
+            screen = self.device.wait_screen(lambda s: on_home(s) and s.has(JOINED.name), 10,
+                                             "the joined network on the home screen")
+            new = self.ids() - before
+            check(len(new) == 1, "the first join left these files: %s" % sorted(new))
+        except Fail as error:
+            self.broken[JOINED.name] = str(error)
+            raise
+        self.stored[JOINED.name] = new.pop()
+        self.keep()
+        return screen
+
+    def launch(self):
+        """Comes back to the app like a tap on its icon."""
+        self.device.shell("am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+                          "-n %s/.ui.MainActivity" % APP)
+
+    def instances(self):
+        """The instances of the screens as Android names them, for example "81b4760 t21"."""
+        text = self.device.shell("dumpsys activity activities")
+        # Only these lines are living instances. Others can name one that has ended, for example the
+        # last that has turned the screen.
+        found = re.findall(r"\* Hist +#\d+: ActivityRecord\{(\w+) [^}]*?%s/\S*\.ui\.MainActivity ([^}]*)" % re.escape(APP), text)
+        return sorted({" ".join(names) for names in found})
+
+    def end_main_process(self):
+        """Ends the main process in the background, as Android does if it needs memory."""
+        old = self.device.pid(APP)
+        check(old, "there is no main process")
+        self.device.shell("input keyevent KEYCODE_HOME")
+
+        def gone():
+            self.device.shell("am kill " + APP)
+            return self.device.pid(APP) != old
+
+        try:
+            wait_until(gone, 10, "Android ends the main process")
+        except Fail:
+            self.device.shell("kill -9 " + old)
+            wait_until(lambda: self.device.pid(APP) != old, 5, "the main process is gone")
+
+    def places_of(self, marks):
+        """Files of the app that contain one of these texts."""
+        places = "/data/data/%s /data/user_de/0/%s /sdcard/Android/data/%s" % (APP, APP, APP)
+        return self.device.shell("grep -rlF %s %s 2>/dev/null"
+                                 % (" ".join("-e " + shlex.quote(m) for m in marks), places))
+
     # Connection
 
     def switch(self, net, on, screen=None):
@@ -609,6 +875,15 @@ class App:
 def plain(text):
     return re.sub(r"\s", "", text)
 
+
+def on_home(screen):
+    return bool(screen.button("Import network")) and not screen.has(CONFIG)
+
+
+def file_id(path):
+    """The id in the name of a file, or None."""
+    found = re.search(r"[0-9a-f]{8}-[0-9a-f-]{27}", os.path.basename(path))
+    return found.group() if found else None
 
 
 # Tests. The names on the command line are those of the functions without "test_".
@@ -969,13 +1244,13 @@ def test_remove_unreadable(app):
     device.as_app("echo damaged > " + shlex.quote(app.stored[FULL.name]))
     screen = app.open()
     check(not screen.has(FULL.name), "the damaged network is still offered")
-    check(screen.button("Remove unreadable networks"), "the button to remove unreadable networks is missing")
-    device.tap(screen.button("Remove unreadable networks"))
+    check(screen.button("Remove what cannot be read"), "the button to remove unreadable networks is missing")
+    device.tap(screen.button("Remove what cannot be read"))
     screen = device.wait_screen(lambda s: s.button("Delete"), 5, "the question")
     check(app.stored[FULL.name] in app.files(), "the file was removed before the answer")
     device.tap(screen.button("Delete"))
     wait_until(lambda: app.stored[FULL.name] not in app.files(), 5, "the damaged file is removed")
-    screen = device.wait_screen(lambda s: s.has(ALPHA.name) and not s.button("Remove unreadable networks"), 5,
+    screen = device.wait_screen(lambda s: s.has(ALPHA.name) and not s.button("Remove what cannot be read"), 5,
                                 "the home screen without the button")
     check(app.stored[ALPHA.name] in app.files(), "the readable network was removed as well")
 
@@ -1031,6 +1306,19 @@ def test_notification_action(app):
         device.shell("cmd statusbar collapse")
 
 
+def exclude_first_app(app, net):
+    """Leaves the first app of the list out of a network, from the home screen and back to it."""
+    device = app.device
+    screen = app.open_page(net)
+    device.tap(screen.button("Apps outside the VPN"))
+    screen = device.wait_screen(lambda s: any(n.checkable for n in s.nodes), 10, "the list of apps")
+    device.tap([n for n in screen.nodes if n.checkable and not n.checked][0])
+    time.sleep(1)
+    device.tap(device.screen().button("Back"))
+    screen = device.wait_screen(lambda s: s.button("Apps outside the VPN"), 6, "the page of the network")
+    return app.back(screen)
+
+
 def test_excluded_app(app):
     """5.2, 8: an app chosen by the user is outside the VPN after the next connection."""
     device = app.device
@@ -1045,14 +1333,7 @@ def test_excluded_app(app):
 
     before = outside()
     check(before == {device.uid()}, "outside without a choice: %s" % sorted(before)[:10])
-    screen = app.open_page(ALPHA)
-    device.tap(screen.button("Apps outside the VPN"))
-    screen = device.wait_screen(lambda s: any(n.checkable for n in s.nodes), 10, "the list of apps")
-    device.tap([n for n in screen.nodes if n.checkable and not n.checked][0])
-    time.sleep(1)
-    device.tap(device.screen().button("Back"))
-    screen = device.wait_screen(lambda s: s.button("Apps outside the VPN"), 6, "the page of the network")
-    app.back(screen)
+    exclude_first_app(app, ALPHA)
     after = outside()
     check(before < after and len(after) == 2, "outside after the choice: %s" % sorted(after)[:10])
 
@@ -1142,13 +1423,648 @@ def test_reboot(app):
         device.shell("settings delete secure always_on_vpn_app; settings delete secure always_on_vpn_lockdown")
 
 
+# Joining a network
+
+
+def not_opened(screen, what):
+    """Nothing of the content of a reply is on the screen, and nothing can be saved."""
+    check(not screen.has(SENT_NAME), what + ": the name of the network is shown")
+    check(not screen.button("Save"), what + ": the content of the reply can be saved")
+
+
+def test_join(app):
+    """9.3, 9.4: a complete first join, with the code of the network typed before the reply."""
+    device = app.device
+    screen = app.open_join(app.with_networks())
+    model = device.shell("getprop ro.product.model")
+    check(screen.field(DEVICE_NAME).text == model, "the model %s is not suggested as name" % model)
+    before = app.ids()
+    app.create_request("phone-one")
+    new = app.ids() - before
+    check(len(new) == 1, "the page shows a request, and these new files exist: %s" % sorted(new))
+    request = new.pop()
+    app.see("phone-one", "Send the request to your administrator", "Call the administrator yourself",
+            "Read out the code of your device", "type the code of the network", "QR code", "Share", "Copy", DISCARD)
+    # Small letters and L instead of 1 are allowed by section 9.1.
+    app.type_code("7w2t-k3n7-rlqp-eb95")
+    # The time is in the future: it is shown, but not compared with the clock of the device.
+    app.open_reply(reply(network=SENT_NAME, created="2035-06-15T12:00:00Z"))
+    app.see(SENT_NAME, "stand-in", "10.20.30.3/24", "2035", "use the latest")
+    check(app.ids() == before | {request}, "something was stored before Save")
+    screen = app.seek(lambda s: s.has(NETWORK_NAME), "the field for the name of the network")
+    check(screen.field(NETWORK_NAME).text == SENT_NAME, "the name in the reply is not suggested")
+    app.fill({NETWORK_NAME: []})
+    check(not device.screen().usable("Save"), "a network without a name can be saved")
+    net = Net("net-joined", [])
+    app.fill({NETWORK_NAME: [net.name]})
+    app.store()
+    check(not device.tuns(), "the network was switched on without a question")
+    new = app.ids() - before
+    check(len(new) == 1 and request not in new, "files after the join: %s" % sorted(new))
+    check(file_id(new.pop()) == file_id(request), "the network has not got the id of its request")
+    app.press("Switch on")
+    wait_until(lambda: device.tun(net.address), 15, "the tun device of the new network")
+    app.leave()
+    screen = device.wait_screen(lambda s: s.has(net.name) and s.toggle(net.name).checked and s.word("Connected"), 10,
+                                "the new network is Connected on the home screen")
+    check(not screen.has(OPEN_JOIN), "the request is still on the home screen")
+
+
+def test_join_code(app):
+    """9.4: the name of the network is hidden until its code fits. A wrong code can be corrected."""
+    app.open_join(app.with_networks())
+    code = device_code(app.create_request())
+    before = app.ids()
+    app.open_reply(reply(network=SENT_NAME))
+    screen = app.seek(lambda s: s.has(NETWORK_CODE) and not s.has(REPLY) or s.button("Compare"),
+                      "the page asks for the code of the network")
+    not_opened(screen, "without a code")
+    check(not any(bare(CODE) in bare(t) for t in screen.texts()), "the page shows the expected code")
+    app.see("on a number that you already have", "Never use a code that came with the reply")
+    app.compare(WRONG_CODE)
+    screen = app.see(NO_FIT, "If it still does not fit, the reply is not from your administrator. Do not continue.")
+    not_opened(screen, "with a wrong code")
+    check(not any(bare(CODE) in bare(t) for t in screen.texts()), "the page shows the expected code after a wrong one")
+    app.compare(code)
+    screen = app.see("code of this device")
+    not_opened(screen, "with the code of the device")
+    check(app.ids() == before, "something was stored without the right code")
+    app.compare(CODE)
+    app.see(SENT_NAME)
+    app.can_be_saved()
+
+
+def test_join_killed(app):
+    """9.3, 9.4: request and typed code survive the end of the process, an opened reply does not."""
+    app.open_join(app.with_networks())
+    code = device_code(app.create_request())
+    app.type_code(CODE)
+    app.open_reply(reply(network=SENT_NAME))
+    app.see(SENT_NAME)
+    app.end_main_process()
+    app.launch()
+    screen = app.request_page()
+    not_opened(screen, "after the end of the process")
+    check(device_code(screen) == code, "the page shows another request after the end of the process")
+    # The same after a complete end of the app.
+    app.stop()
+    check(app.open().has(OPEN_JOIN), "the open request is not on the home screen")
+    check(device_code(app.to_request()) == code, "the page shows another request after a new start")
+    screen = app.seek(lambda s: s.has(NETWORK_CODE), "the field for the code of the network")
+    check(bare(screen.field(NETWORK_CODE).text) == bare(CODE), "the typed code is gone")
+    app.open_reply(reply(network=SENT_NAME))
+    app.see(SENT_NAME)
+    app.can_be_saved()
+
+
+def test_reply_errors(app):
+    """9.4: each error has its text, nothing is stored, and the request stays open."""
+    device = app.device
+    app.open_join(app.with_networks())
+    code = device_code(app.create_request())
+    app.type_code(CODE)
+    before = app.ids()
+    for text, message in (("no reply at all", "damaged or incomplete"),
+                          ("bokrep1:other_device", "belongs to another request"),
+                          ("bokrep1:version", "different versions"),
+                          ("bokrep1:other_ca", "signature is wrong"),
+                          ("bokrep1:internal", "refused by the stand-in"),
+                          ("bokrep1:crash", "ended unexpectedly")):
+        app.open_reply(text)
+        not_opened(app.see(message), text)
+        check(app.ids() == before, text + ": the stored files have changed")
+    # A known CA is an error, because none was passed to the library.
+    old = set(app.open_reply(reply(network=SENT_NAME, known=True)).texts())
+    screen = device.wait_screen(lambda s: set(s.texts()) - old and (s.usable(OPEN_REPLY) or s.button("Save")), 25,
+                                "a message about the known CA")
+    not_opened(screen, "with a known CA")
+    check(app.ids() == before, "with a known CA: the stored files have changed")
+    check(device_code(app.to_request()) == code, "the request has changed")
+    app.open_reply(reply(network=SENT_NAME))
+    app.see(SENT_NAME)
+    app.can_be_saved()
+
+
+def test_join_secrets(app):
+    """9.5, 10: nothing of request, reply, codes and keys is in the log or in readable files."""
+    device = app.device
+    screen = app.with_networks()
+    begin = device.shell("date '+%m-%d %H:%M:%S.000'")
+    app.open_join(screen)
+    code = device_code(app.create_request())
+    marks = ["bokreq1:", "bokrep1:", "bokstate1:", "replykeymark", "replyconfigmark", "replypkimark"]
+    for one in (code, bare(CODE)):
+        marks += [one, "-".join(one[i:i + 4] for i in range(0, 16, 4))]
+
+    def look(moment):
+        found = app.places_of(marks)
+        check(not found, "%s, there is plain text in: %s" % (moment, found))
+        log = device.shell("logcat -d -b all -T '%s'" % begin, timeout=60)
+        check(log, "logcat cannot be read")
+        for mark in marks:
+            lines = [line for line in log.splitlines() if mark in line]
+            check(not lines, "%s, %s is in logcat: %s" % (moment, mark, lines[0][:200] if lines else ""))
+
+    app.type_code(CODE)
+    app.open_reply("bokrep1:internal")
+    app.see("refused by the stand-in")
+    app.open_reply(reply("# replyconfigmark", keys="bok1:replykeymark\n",
+                         pki={"ca": CA, "cert": "stand-in cert", "key": "replypkimark"}))
+    app.can_be_saved()
+    look("with an opened reply")
+    app.store()
+    app.press("Switch on")
+    wait_until(lambda: device.tun(JOINED.address), 15, "the tun device of the new network")
+    look("after the join")
+
+
+def test_renew(app):
+    """9.3, 9.4: a renewal keeps id, name and excluded apps, and connects a connected network again."""
+    device = app.device
+    app.with_joined()
+    screen = exclude_first_app(app, JOINED)
+    tun = app.connect(JOINED, screen)
+    device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+    ranges = device.uid_ranges(tun, 4)
+    before = app.ids()
+    app.renew(JOINED)
+    check(len(app.ids() - before) == 1, "the request for the renewal is not stored")
+    screen = app.see("Read out the code of your device", DISCARD)
+    check(not screen.has(NETWORK_CODE), "a renewal asks for the code of the network")
+    check(device.tun(JOINED.address) == tun, "the request has touched the connection")
+    # "signed_by" makes the stand-in refuse any other CA than the stored one.
+    app.open_reply(reply(NEW_ADDRESS_LINE, network=SENT_NAME, created="2035-06-15T12:00:00Z", signed_by=CA))
+    screen = app.can_be_saved()
+    check(not screen.has(NETWORK_CODE), "a renewal asks for the code of the network after the reply")
+    app.store()
+    new = wait_until(lambda: device.tun(NEW_ADDRESS), 15, "a tun device with the new settings")
+    wait_until(lambda: not device.tun(JOINED.address), 6, "the old tun device is gone")
+    wait_until(lambda: device.uid_ranges(new, 4) == ranges, 4, "the same apps are outside the VPN")
+    check(app.ids() == before, "files after the renewal: %s" % sorted(app.ids()))
+    app.leave()
+    screen = device.wait_screen(lambda s: s.has(JOINED.name) and s.toggle(JOINED.name).checked and s.word("Connected"),
+                                10, "the network is Connected again, with its old name")
+    check(not screen.has(SENT_NAME), "the renewal has changed the name")
+    check(not screen.has(OPEN_RENEWAL), "the request is still on the home screen")
+
+
+def test_renew_other_ca(app):
+    """9.4: a reply from another network is refused, and no way around it is offered."""
+    app.with_joined()
+    file = app.stored[JOINED.name]
+    code = device_code(app.renew(JOINED))
+    before, digest = app.ids(), app.digest(file)
+    for text, what in ((reply(network=SENT_NAME, known=False), "known is false"),
+                       (reply(network=SENT_NAME, signed_by="another ca"), "other_ca")):
+        app.open_reply(text)
+        screen = app.see("does not come from this network", "on a number that you already have")
+        not_opened(screen, what)
+        for button in ("Delete", JOIN, "Compare"):
+            check(not screen.button(button), "%s: the page offers %s" % (what, button))
+        check(not screen.has(NETWORK_CODE), what + ": the page asks for a code")
+        check(app.ids() == before and app.digest(file) == digest, what + ": the stored files have changed")
+        check(device_code(app.to_request(OPEN_RENEWAL)) == code, what + ": the request has changed")
+
+
+# The following tests run only with --all or by name.
+
+
+def wait_clipboard_window(device):
+    """Newer versions of Android show what was copied in a window that could take the next taps."""
+    time.sleep(1)
+    wait_until(lambda: "ClipboardOverlay" not in device.shell("dumpsys window windows"), 20,
+               "Android hides its window about the clipboard", 1)
+
+
+def test_join_paste(app):
+    """9.3, 9.4: Copy does not contain the code of the device, the code of the network cannot be pasted."""
+    device = app.device
+    app.open_join(app.with_networks())
+    code = device_code(app.create_request())
+    app.press("Copy")
+    wait_clipboard_window(device)
+    device.tap(app.open_reply_page().field(REPLY))
+    app.hide_keyboard()
+    device.shell("input keyevent 279")  # Paste. This also shows that the key works.
+    screen = device.wait_screen(lambda s: "bokreq1:" in s.field(REPLY).text, 6, "the copied request can be pasted")
+    check(code not in bare(screen.field(REPLY).text), "Copy contains the code of the device")
+    # Better than the request is the right code. Where Ctrl+A is not possible, the request stays copied.
+    app.fill({REPLY: [CODE]})
+    device.shell("input keycombination 113 29; input keyevent 278")
+    wait_clipboard_window(device)
+
+    def try_to_paste(place):
+        app.type_code("7")  # The field has the focus.
+        device.shell("input keyevent 123 279")
+        stays(lambda: bare(device.screen().field(NETWORK_CODE).text) == "7", 2, "a text was pasted " + place)
+        app.type_code("")
+
+    app.to_request()
+    try_to_paste("before the reply")
+    app.open_reply(reply(network=SENT_NAME))
+    not_opened(app.seek(lambda s: s.button("Compare") or s.has(NETWORK_CODE) and not s.has(REPLY),
+                        "the page asks for the code of the network"), "without a code")
+    try_to_paste("after the reply")
+    not_opened(device.screen(), "after an attempt to paste")
+
+
+def test_join_kept(app):
+    """9.4: another app, the lock and a rotation keep an opened reply. Back discards it."""
+    device = app.device
+    app.open_join(app.with_networks())
+    code = device_code(app.create_request())
+    app.type_code(CODE)
+    before = app.ids()
+    app.open_reply(reply(network=SENT_NAME))
+    app.see(SENT_NAME)
+
+    device.shell("am start -W -a android.settings.SETTINGS")
+    device.wait_screen(lambda s: all(n.package != APP for n in s.nodes), 10, "another app is visible")
+    app.launch()
+    app.see(SENT_NAME)
+    app.can_be_saved()
+    if device.is_emulator():  # On other devices the lock may need a PIN.
+        device.shell("input keyevent KEYCODE_SLEEP")
+        wait_until(lambda: "mWakefulness=Awake" not in device.shell("dumpsys power"), 10, "the screen is off")
+        device.shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+        app.see(SENT_NAME)
+
+    names = ("accelerometer_rotation", "user_rotation")
+    settings = [(name, device.shell("settings get system " + name)) for name in names]
+
+    def wide(screen):
+        width, height = screen.size()
+        return width > height
+
+    was = wide(device.screen())
+    turned = True
+    try:
+        rotation = settings[1][1] if settings[1][1] in ("0", "1", "2", "3") else "0"
+        device.shell("settings put system accelerometer_rotation 0; settings put system user_rotation %d"
+                     % ((int(rotation) + 1) % 4))
+        try:
+            device.wait_screen(lambda s: wide(s) != was, 10, "the screen has turned")
+        except Fail:
+            turned = False
+        app.see(SENT_NAME)
+        app.can_be_saved()
+    finally:
+        for name, value in settings:
+            device.shell("settings delete system " + name if value in ("null", "") else
+                         "settings put system %s %s" % (name, shlex.quote(value)))
+    app.see(SENT_NAME)
+
+    app.press("Back")
+    screen = app.to_request()
+    check(device_code(screen) == code and app.ids() == before, "Back has changed the request")
+    not_opened(app.open_reply_page(), "after Back")
+    if not turned:
+        raise Skip("the screen did not turn, everything else is right")
+
+
+def tap_notification(app, net):
+    """Opens the notification area and taps the notification of a connected network."""
+    device = app.device
+    device.shell("cmd statusbar expand-notifications")
+
+    def find(screen):
+        shade = [n for n in screen.nodes if n.package == "com.android.systemui"]
+        found = [n for n in shade if net.name in n.text] or [n for n in shade if n.text == "Bok"]
+        return found[0] if found else None
+
+    try:
+        node = find(device.wait_screen(find, 8, "the notification"))
+    except Fail:
+        device.shell("cmd statusbar collapse")
+        raise Skip("the notification could not be found in the notification area") from None
+    device.tap(node)
+    device.wait_screen(lambda s: any(n.package == APP for n in s.nodes), 10, "the notification opens the app")
+
+
+def test_join_notification(app):
+    """9.4: the notification of a network leads to the one instance of the app, with the opened reply."""
+    device = app.device
+    app.connect(ALPHA, app.with_networks(ALPHA))
+    app.open_join(device.screen())
+    app.create_request()
+    app.type_code(CODE)
+    app.open_reply(reply(network=SENT_NAME))
+    app.see(SENT_NAME)
+    for place in ("over the app", "over the start screen"):
+        if place == "over the start screen":
+            device.shell("input keyevent KEYCODE_HOME")
+            device.wait_screen(lambda s: all(n.package != APP for n in s.nodes), 10, "the start screen is visible")
+        tap_notification(app, ALPHA)
+        app.see(SENT_NAME)
+        app.can_be_saved()
+        try:
+            wait_until(lambda: len(app.instances()) == 1, 4, "one instance")
+        except Fail:
+            raise Fail("there is not one instance of the app %s, but: %s" % (place, app.instances())) from None
+    check(device.tun(ALPHA.address), "the connection has ended")
+
+
+def test_join_screenshots(app):
+    """9.5: every page for joining blocks screenshots."""
+    device = app.device
+    screen = app.with_networks()
+    if device.picture_is_blank():
+        raise Skip("a screenshot of the home screen is blank as well, so there is nothing to compare")
+
+    def blocked(page):
+        wait_until(device.picture_is_blank, 4, "the screenshot is blank: " + page)
+
+    app.open_join(screen)
+    blocked("name of the device")
+    app.create_request()
+    blocked("request")
+    app.open_reply_page()
+    blocked("reply")
+    app.open_reply(reply(network=SENT_NAME))
+    app.compare(CODE)
+    app.see(SENT_NAME)
+    blocked("content of the reply")
+    app.leave()
+    wait_until(lambda: not device.picture_is_blank(), 4, "the home screen can be photographed again")
+
+
+def test_join_confirm(app):
+    """9.4: the statements of the import must be confirmed, and an existing name is pointed out."""
+    device = app.device
+    app.open_join(app.with_networks(ALPHA))
+    before = app.ids()
+    digest = app.digest(app.stored[ALPHA.name])
+    app.create_request()
+    app.type_code(CODE)
+    app.open_reply(reply(FULL.lines[1], network=SENT_NAME))
+    app.see("full-phone", FULL.address, "0.0.0.0/0", "192.0.2.53", "warning-of-full", *FULL.confirm)
+    app.seek(lambda s: s.has(NETWORK_NAME), "the field for the name of the network")
+    app.fill({NETWORK_NAME: [ALPHA.name]})
+    app.see("This is another one")
+    for text in FULL.confirm:
+        check(not device.screen().usable("Save"), "Save can be used without: " + text)
+        screen = app.see(text)
+        check(not screen.toggle(text).checked, "already confirmed: " + text)
+        device.tap(screen.toggle(text))
+    app.store()
+    check(len(app.ids() - before) == 1 and before <= app.ids(), "files after the join: %s" % sorted(app.ids()))
+    check(app.digest(app.stored[ALPHA.name]) == digest, "the network with the same name has changed")
+
+
+def test_reply_refused(app):
+    """9.4: a content that the check refuses is not stored. It can be checked again."""
+    device = app.device
+    app.open_join(app.with_networks())
+    code = device_code(app.create_request())
+    app.type_code(CODE)
+    before = app.ids()
+    app.open_reply(reply(check_line("check", ["0.0.0.0/0"], mtu=1279)))
+    screen = app.see("1280", "new reply")
+    check(not screen.usable("Save"), "a full tunnel with a small MTU can be saved")
+    check(device_code(app.to_request()) == code and app.ids() == before, "the refusal has changed the request")
+
+    # The certificate becomes valid after some seconds, as if the clock was set.
+    def clock():
+        return int(device.shell("date +%s"))
+
+    begin = clock() + 25
+    app.open_reply(reply("#valid-from %d" % begin))
+    screen = app.seek(lambda s: s.usable("Check again") or s.usable("Save"), "an answer of the check")
+    if screen.usable("Save"):
+        check(clock() >= begin, "a certificate that is not valid yet can be saved")
+        raise Skip("the device is too slow, the certificate was already valid")
+    app.see("not valid yet", "new reply")
+    check(app.ids() == before, "something was stored after a refusal")
+    wait_until(lambda: clock() > begin, 40, "the certificate is valid")
+    app.press("Check again")
+    app.can_be_saved()
+    app.store()
+    check(len(app.ids() - before) == 1, "the network was not stored after the second check")
+
+
+def test_request_refused(app):
+    """9.1, 9.3: without a request from the library nothing is stored, and it can be tried again."""
+    device = app.device
+    app.open_join(app.with_networks())
+    before = app.ids()
+    app.fill({DEVICE_NAME: ["crash"]})
+    old = set(app.press(CREATE).texts())
+    screen = device.wait_screen(lambda s: set(s.texts()) - old and s.usable(CREATE), 25, "a message about the crash")
+    check(not device_code(screen) and app.ids() == before, "a request exists after the crash")
+    # The field may stop at 64 characters, the button may be off, or the library refuses the name.
+    app.enter(screen.field(DEVICE_NAME), ["n" * 65])
+    screen = device.screen()
+    if len(screen.field(DEVICE_NAME).text) > 64 and screen.usable(CREATE):
+        old = set(app.press(CREATE).texts())
+        screen = device.wait_screen(lambda s: set(s.texts()) - old and s.usable(CREATE), 25,
+                                    "a message about the long name")
+        check(not device_code(screen), "there is a request with a name of 65 characters")
+    check(app.ids() == before, "something was stored for a name of 65 characters")
+    app.create_request("phone-two")
+    app.see("phone-two")
+
+
+def test_request_questions(app):
+    """9.2, 9.3: a request is replaced or discarded only after a question."""
+    device = app.device
+    app.open_join(app.with_networks())
+    before = app.ids()
+    code = device_code(app.create_request())
+    request = app.ids() - before
+
+    def ask_to_replace():
+        """Returns whether the question came already before the name."""
+        device.tap(app.leave().button(JOIN))
+        screen = device.wait_screen(lambda s: s.button("Replace") or s.has(DEVICE_NAME), 10, "the page or a question")
+        if screen.button("Replace"):
+            return True
+        app.press(CREATE)
+        device.wait_screen(lambda s: s.button("Replace"), 25, "a question before the request is replaced")
+        return False
+
+    ask_to_replace()
+    check(app.ids() - before == request, "the request was replaced before the answer")
+    app.press("Cancel")
+    app.leave()
+    check(device_code(app.to_request()) == code, "the request was replaced in spite of Cancel")
+    early = ask_to_replace()
+    app.press("Replace")
+    new = device_code(app.create_request() if early else app.request_page())
+    check(new != code, "the request was not replaced")
+    replaced = app.ids() - before
+    check(len(replaced) == 1 and replaced != request, "files after the replacement: %s" % sorted(replaced))
+
+    app.press(DISCARD)
+    device.wait_screen(lambda s: s.button("Cancel"), 5, "a question before the request is discarded")
+    check(app.ids() - before == replaced, "the request was discarded before the answer")
+    app.press("Cancel")
+    check(device_code(app.request_page()) == new, "the request has changed in spite of Cancel")
+    app.press(DISCARD)
+    screen = device.wait_screen(lambda s: s.button("Cancel"), 5, "a question before the request is discarded")
+    device.tap(screen.button(DISCARD))
+    wait_until(lambda: app.ids() == before, 5, "the request is discarded")
+    check(not app.leave().has(OPEN_JOIN), "the discarded request is still on the home screen")
+
+
+def test_request_gone(app):
+    """9.4: nothing is stored if the request does not exist any more."""
+    device = app.device
+    app.open_join(app.with_networks())
+    before = app.ids()
+    app.create_request()
+    request = (app.ids() - before).pop()
+    app.type_code(CODE)
+    app.open_reply(reply())
+    app.can_be_saved()
+    device.as_app("rm " + shlex.quote(request))
+    app.press("Save")
+    screen = app.see("Nothing was stored")
+    check(not screen.has(READY) and app.ids() == before, "a network was stored without its request")
+
+
+def test_request_remains(app):
+    """9.2: a request whose result was stored is deleted at the next start."""
+    device = app.device
+    copy = "request.test"
+
+    def finish(before, answer, home_text):
+        """Stores the result, and brings the request back as if the app had crashed before its deletion."""
+        request = (app.ids() - before).pop()
+        app.open_reply(answer)
+        app.can_be_saved()
+        device.as_app("cp %s %s" % (shlex.quote(request), copy))
+        app.store()
+        stored = app.ids()
+        check(request not in stored, "the request still exists after the end")
+        app.stop()
+        device.as_app("cp %s %s" % (copy, shlex.quote(request)))
+        check(request in app.ids(), "the test could not bring the request back")
+        app.open()
+        wait_until(lambda: app.ids() == stored, 6, "the finished request is deleted, and nothing else")
+        screen = device.wait_screen(lambda s: on_home(s) and s.has(JOINED.name), 6, "the network on the home screen")
+        check(not screen.has(home_text), "the finished request is still on the home screen")
+
+    try:
+        app.open_join(app.with_networks())
+        before = app.ids()
+        app.create_request()
+        app.type_code(CODE)
+        finish(before, reply(), OPEN_JOIN)
+        before = app.ids()
+        app.renew(JOINED)
+        finish(before, reply(), OPEN_RENEWAL)
+    finally:
+        device.as_app("rm -f " + copy)
+
+
+def test_renew_off(app):
+    """9.4: a renewal does not connect a network that is off. Equal times are no reason to ask."""
+    device = app.device
+    app.with_joined()
+    app.renew(JOINED)
+    app.open_reply(reply(NEW_ADDRESS_LINE))
+    screen = app.seek(lambda s: s.usable("Save") or s.button("No"), "the content of the reply")
+    check(not screen.button("No"), "the page asks although the times are equal")
+    app.store()
+    stays(lambda: not device.tuns() and not app.wish(), 4, "the renewal has connected the network")
+    screen = app.leave()
+    check(not screen.toggle(JOINED.name).checked, "the switch is on after the renewal")
+    app.switch(JOINED, True, screen)
+    wait_until(lambda: device.tun(NEW_ADDRESS), 15, "a tun device with the new settings")
+
+
+def test_renew_older(app):
+    """9.4: an older reply leads to a question. No keeps network and request."""
+    app.with_joined()
+    file = app.stored[JOINED.name]
+    code = device_code(app.renew(JOINED))
+    before, digest = app.ids(), app.digest(file)
+    older = reply(NEW_ADDRESS_LINE, created="2025-06-15T12:00:00Z")
+
+    def ask():
+        app.open_reply(older)
+        app.see("2025", "2026")
+        screen = app.seek(lambda s: s.button("No"), "the question about the older reply")
+        check(not screen.usable("Save"), "an older reply can be saved without an answer")
+
+    ask()
+    app.press("No")
+    check(device_code(app.to_request(OPEN_RENEWAL)) == code, "the request has changed after No")
+    check(app.ids() == before and app.digest(file) == digest, "the stored files have changed after No")
+    ask()
+    app.press("Use the older ones")
+    app.store()
+    check(app.digest(file) != digest, "the older settings were not stored")
+
+
+def test_renew_refused_start(app):
+    """5.1, 9.4: if the start refuses the new settings, the old node goes on and the reason is shown."""
+    device = app.device
+    tun = app.connect(JOINED, app.with_joined())
+    device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+    # The number of a tun device differs from that of a former one with the same name.
+    old, pid = device.table(tun), device.pid(VPN)
+    app.renew(JOINED)
+    app.open_reply(reply(OTHER_ROUTES.lines[1]))
+    app.can_be_saved()
+    app.store()
+    app.leave()
+    device.wait_screen(lambda s: s.button("Dismiss") and s.toggle(JOINED.name).checked, 15,
+                       "a reason, and the network is still on")
+
+    def goes_on():
+        now = device.tun(JOINED.address)
+        return now and device.table(now) == old
+
+    stays(goes_on, 3, "the old node has not gone on")
+    check(device.pid(VPN) == pid, "the VPN process has changed")
+    check(device.targets(tun, 4) == {"10.20.30.0/24"}, "routes that nobody has confirmed")
+    check(app.wish(), "there is no wish while the old node runs")
+
+
+def test_renew_without_ca(app):
+    """9.4: a network without a stored CA cannot be renewed, and the page says what to do."""
+    app.with_networks(ALPHA)
+    before = app.ids()
+    app.open_page(ALPHA)
+    app.press(RENEW)
+    screen = app.see("as a new one")
+    check(not screen.usable(CREATE), "a request can be created without a CA")
+    check(app.ids() == before, "a request was stored")
+
+
+def test_delete_with_request(app):
+    """9.2: deleting a network also deletes its open request."""
+    device = app.device
+    app.with_joined(ALPHA)
+    file = app.stored[JOINED.name]
+    before = app.ids()
+    app.renew(JOINED)
+    check(len(app.ids() - before) == 1, "the request is not stored")
+    screen = app.leave()
+    check(screen.has(OPEN_RENEWAL), "the open request is not on the home screen")
+    app.open_page(JOINED)
+    app.press("Delete")
+    screen = device.wait_screen(lambda s: s.button("Cancel"), 5, "a question before the network is deleted")
+    device.tap(screen.button("Delete"))
+    wait_until(lambda: app.ids() == before - {file}, 6, "network and request are deleted, and nothing else")
+    screen = app.home()
+    check(not screen.has(OPEN_RENEWAL) and not screen.has(JOINED.name), "the home screen still shows the network")
+
+
 USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, test_check_crash,
          test_full_tunnel, test_start_error, test_node_error, test_replace, test_replace_refused,
          test_quick_toggling, test_slow_start, test_replace_starting, test_crash_in_foreground,
-         test_crash_in_background, test_crash_limit, test_disk]
+         test_crash_in_background, test_crash_limit, test_disk,
+         test_join, test_join_code, test_join_killed, test_reply_errors, test_join_secrets, test_renew,
+         test_renew_other_ca]
 MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_discard,
         test_disconnect_while_waiting, test_notification_action,
-        test_excluded_app, test_delete, test_consent, test_update]
+        test_excluded_app, test_delete, test_consent, test_update,
+        test_join_paste, test_join_kept, test_join_notification, test_join_screenshots, test_join_confirm,
+        test_reply_refused, test_request_refused, test_request_questions, test_request_gone,
+        test_request_remains, test_renew_off, test_renew_older, test_renew_refused_start,
+        test_renew_without_ca, test_delete_with_request]
 SLOWEST = [test_reboot]
 
 

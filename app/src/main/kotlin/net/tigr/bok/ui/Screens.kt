@@ -3,6 +3,7 @@ package net.tigr.bok.ui
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
@@ -54,6 +55,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.DateTimeException
 import java.time.Instant
@@ -71,6 +73,7 @@ import net.tigr.bok.core.Peer
 import net.tigr.bok.core.Prefix
 import net.tigr.bok.core.expiry
 import net.tigr.bok.core.uncovered
+import net.tigr.bok.data.RequestListing
 import net.tigr.bok.data.Summary
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,7 +82,7 @@ fun Page(title: String, back: (() -> Unit)?, actions: @Composable () -> Unit = {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(title) },
+                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { if (back != null) TextButton(back) { Text(stringResource(R.string.back)) } },
                 actions = { actions() },
             )
@@ -101,8 +104,9 @@ private fun healthText(health: Health) = stringResource(
 )
 
 @Composable
-fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, open: (String) -> Unit) {
+fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, renew: (String) -> Unit, open: (String) -> Unit) {
     val connection = model.connection
+    val requests = model.requests ?: RequestListing(emptyList(), 0, 0)
     var removing by remember { mutableStateOf(false) }
     if (removing) Question(
         R.string.remove_lost_question, R.string.remove_lost_hint, R.string.delete,
@@ -126,12 +130,36 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, open: (String) -
                     TextButton({ model.dismissProblem() }) { Text(stringResource(R.string.dismiss)) }
                 }
             }
-            if (listing.lost > 0) item {
-                ErrorText(pluralStringResource(R.plurals.networks_lost, listing.lost, listing.lost))
-                TextButton({ removing = true }) { Text(stringResource(R.string.remove_lost)) }
+            if (listing.lost > 0 || requests.lost > 0) item {
+                if (listing.lost > 0) ErrorText(pluralStringResource(R.plurals.networks_lost, listing.lost, listing.lost))
+                if (requests.lost > 0) ErrorText(pluralStringResource(R.plurals.requests_lost, requests.lost, requests.lost))
+                TextButton({ removing = true }) {
+                    Text(stringResource(R.string.remove_lost))
+                }
             }
             if (listing.unavailable > 0) item {
                 ErrorText(pluralStringResource(R.plurals.networks_unavailable, listing.unavailable, listing.unavailable))
+            }
+            if (requests.unavailable > 0) item {
+                ErrorText(pluralStringResource(R.plurals.requests_unavailable, requests.unavailable, requests.unavailable))
+            }
+            // The id of a renewal is that of its network, and keys must differ.
+            items(requests.requests, key = { "request:" + it.id }) { request ->
+                Card(Modifier.fillMaxWidth().clickable { open("request:" + request.id) }) {
+                    Column(Modifier.padding(16.dp)) {
+                        val network = listing.networks.find { it.id == request.id }?.name
+                        Text(
+                            when {
+                                !request.renewal -> stringResource(R.string.request_open)
+                                network != null -> stringResource(R.string.renewal_open, network)
+                                else -> stringResource(R.string.renewal_open_unknown)
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        val asked = localDate(Instant.ofEpochMilli(request.asked).toString())
+                        Text(stringResource(R.string.request_summary, request.name, asked))
+                    }
+                }
             }
             if (listing.networks.isEmpty()) item {
                 Column(Modifier.padding(vertical = 24.dp), Arrangement.spacedBy(8.dp)) {
@@ -146,19 +174,24 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, open: (String) -
                         Column(Modifier.weight(1f)) {
                             Text(network.name, style = MaterialTheme.typography.titleMedium)
                             Text(healthText(if (current) connection.health else Health.OFF))
-                            CertificateHint(network)
+                            CertificateHint(network) { renew(network.id) }
                         }
                         NetworkSwitch(network, current, connect, model::disconnect)
                     }
                 }
             }
-            item { Button({ open("import") }) { Text(stringResource(R.string.add_network)) } }
+            item {
+                Button({ open("join") }) { Text(stringResource(R.string.join_network)) }
+                Button({ open("import") }) { Text(stringResource(R.string.add_network)) }
+            }
         }
     }
 }
 
 @Composable
-fun NetworkScreen(model: MainViewModel, network: Summary, connect: (String) -> Unit, openApps: () -> Unit, back: () -> Unit) {
+fun NetworkScreen(
+    model: MainViewModel, network: Summary, connect: (String) -> Unit, renew: () -> Unit, openApps: () -> Unit, back: () -> Unit,
+) {
     val context = LocalContext.current
     val connection = model.connection
     val current = connection.id == network.id
@@ -174,7 +207,7 @@ fun NetworkScreen(model: MainViewModel, network: Summary, connect: (String) -> U
                 )
                 Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
                     connection.problem?.takeIf { it.id == network.id }?.let { ErrorText(it.text) }
-                    CertificateHint(network)
+                    CertificateHint(network, renew)
                     if (network.allTraffic) {
                         Text(stringResource(R.string.all_traffic))
                         Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
@@ -193,6 +226,11 @@ fun NetworkScreen(model: MainViewModel, network: Summary, connect: (String) -> U
                 items(connection.status.peers) { PeerItem(it) }
             }
             item {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.renew)) },
+                    supportingContent = { Text(stringResource(R.string.renew_hint)) },
+                    modifier = Modifier.clickable(onClick = renew),
+                )
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.excluded_apps)) },
                     supportingContent = { Text(stringResource(R.string.excluded_apps_hint)) },
@@ -241,7 +279,7 @@ fun DnsWarning(noServers: Boolean, outside: List<String>) {
 }
 
 @Composable
-private fun Question(@StringRes title: Int, @StringRes text: Int, @StringRes yes: Int, answer: (Boolean) -> Unit) = AlertDialog(
+fun Question(@StringRes title: Int, @StringRes text: Int, @StringRes yes: Int, answer: (Boolean) -> Unit) = AlertDialog(
     onDismissRequest = { answer(false) },
     title = { Text(stringResource(title)) },
     text = { Text(stringResource(text)) },
@@ -250,20 +288,27 @@ private fun Question(@StringRes title: Int, @StringRes text: Int, @StringRes yes
 )
 
 /** A point in time as the user knows dates. */
-fun localDate(time: String): String = try {
-    DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.parse(time))
+fun localDate(time: String): String = local(time, DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+
+/** With seconds, because the times of two replies are compared. */
+fun localTime(time: String): String = local(time, DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM))
+
+private fun local(time: String, form: DateTimeFormatter): String = try {
+    form.withZone(ZoneId.systemDefault()).format(Instant.parse(time))
 } catch (e: DateTimeException) {
     time
 }
 
+/** Leads to the renewal, or to the request for it that is already open. */
 @Composable
-private fun CertificateHint(network: Summary) {
+private fun CertificateHint(network: Summary, renew: () -> Unit) {
     val text = when (expiry(network.notAfter, Instant.now())) {
         Expiry.SOON -> R.string.certificate_soon
         Expiry.EXPIRED -> R.string.certificate_expired
         else -> return
     }
     Text(stringResource(text, localDate(network.notAfter)), color = MaterialTheme.colorScheme.error)
+    TextButton(renew) { Text(stringResource(R.string.renew)) }
 }
 
 @Composable
@@ -350,12 +395,19 @@ fun LogScreen(model: MainViewModel, back: () -> Unit) {
     }
 }
 
-/** Keeps a screen with secrets out of screenshots and the list of recent apps. */
+/**
+ * Keeps a screen with secrets out of screenshots and the list of recent apps, and keeps other apps from
+ * covering it, for example with another code.
+ */
 @Composable
 fun SecureScreen() {
     val activity: Activity? = LocalActivity.current
     DisposableEffect(activity) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        if (Build.VERSION.SDK_INT >= 31) activity?.window?.setHideOverlayWindows(true)
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (Build.VERSION.SDK_INT >= 31) activity?.window?.setHideOverlayWindows(false)
+        }
     }
 }

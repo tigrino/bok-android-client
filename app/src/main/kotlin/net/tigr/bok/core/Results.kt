@@ -103,8 +103,13 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
 }
 
 /** The number of the interface in the answer of [BokCore.version], or null. */
-fun interfaceOf(version: String): Int? = try {
-    JSONObject(version).opt("interface") as? Int
+fun interfaceOf(version: String): Int? = number(version, "interface")
+
+/** The version of the formats for joining in the answer of [BokCore.version], or null. */
+fun enrollOf(version: String): Int? = number(version, "enroll")
+
+private fun number(version: String, name: String): Int? = try {
+    JSONObject(version).opt(name) as? Int
 } catch (e: JSONException) {
     null
 }
@@ -121,7 +126,7 @@ private const val MAX_WARNINGS = 100
 private fun JSONArray?.limit(most: Int): JSONArray? =
     if (this != null && length() > most) throw JSONException("too many entries") else this
 
-private fun requireTime(text: String) {
+internal fun requireTime(text: String) {
     if (expiry(text, Instant.EPOCH) == Expiry.UNKNOWN) throw JSONException("not a time")
 }
 
@@ -149,7 +154,7 @@ internal fun clean(text: String): String = buildString {
 // The getters of org.json convert numbers to texts and differ between Android and the version
 // used in tests, therefore these strict ones.
 
-private fun JSONObject.text(name: String): String = textOrNull(name) ?: throw JSONException("$name is missing")
+internal fun JSONObject.text(name: String): String = textOrNull(name) ?: throw JSONException("$name is missing")
 
 private fun JSONObject.textOrNull(name: String): String? =
     if (isNull(name)) null else get(name) as? String ?: throw JSONException("$name is not a text")

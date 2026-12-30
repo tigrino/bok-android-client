@@ -2,10 +2,12 @@ package net.tigr.bok.core
 
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
+import org.json.JSONObject
 
 // MOCK-UP, only in the build type "standin". It stands in for the Bok library in the tests of
 // test/device/run.py, which need crashes and delays at a chosen moment. It carries no traffic.
@@ -36,7 +38,38 @@ private class FakeBok : BokCore {
     // Android has a function for this only from version 9 on.
     private val isolated = Process.myUid() % 100_000 >= 99_000
 
-    override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE}}"""
+    override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE},"enroll":${BokCore.ENROLL}}"""
+
+    // MOCK-UP. The code differs each time, because the app recognises a finished renewal by it.
+    // The name "crash" ends the process, a name with a wrong length is refused.
+    override fun enrollRequest(name: String): String {
+        if (name == "crash") Process.killProcess(Process.myPid())
+        if (name.length !in 1..64) return refusal("name")
+        val code = List(16) { "0123456789ABCDEFGHJKMNPQRSTVWXYZ".random() }.chunked(4).joinToString("-") { it.joinToString("") }
+        return """{"request":"bokreq1:standin","check":"$code","state":"bokstate1:standin"}"""
+    }
+
+    // MOCK-UP. "bokrep1:CODE" is refused with this code, "bokrep1:crash" ends the process, every other
+    // text with the prefix is opened. After the prefix, a JSON object in Base64 replaces fields of the
+    // result. Its field "signed_by" is the only CA that may be known.
+    override fun enrollOpen(state: String, reply: String, knownCa: String?): String {
+        val content = reply.trim()
+        val word = content.removePrefix("bokrep1:")
+        if (word == content) return refusal("format")
+        if (word == "crash") Process.killProcess(Process.myPid())
+        if (word in setOf("format", "version", "other_device", "other_ca", "ca", "internal")) return refusal(word)
+        val result = JSONObject("""{"network":"stand-in-net","ca_check":"7W2T-K3N7-R1QP-EB95","known":${knownCa != null},
+            "created":"2026-12-30T00:00:00Z","config":"bok: {}\n","keys":"bok1:standin\n",
+            "pki":{"ca":"stand-in ca","cert":"stand-in cert","key":"stand-in key"}}""")
+        if (word.startsWith("eyJ")) {  // {" in Base64
+            val own = JSONObject(String(Base64.getDecoder().decode(word)))
+            for (name in own.keys()) result.put(name, own.get(name))
+        }
+        if (knownCa != null && result.optString("signed_by", knownCa) != knownCa) return refusal("other_ca")
+        return result.toString()
+    }
+
+    private fun refusal(code: String) = """{"code":"$code","error":"refused by the stand-in"}"""
 
     override fun check(config: String, keys: String, pki: String?): String {
         crash(config, "check")
@@ -44,6 +77,9 @@ private class FakeBok : BokCore {
         return when {
             "bok:" !in config -> """{"code":"config","error":"no bok section"}"""
             !keys.trimStart().startsWith("bok1:") -> """{"code":"keys","error":"no key"}"""
+            // The time is in seconds since 1970.
+            (instruction(config, "valid-from")?.trim()?.toLong() ?: 0) > System.currentTimeMillis() / 1000 ->
+                refusal("cert_not_yet_valid")
             else -> instruction(config, "recheck").takeUnless { isolated } ?: instruction(config, "check") ?: """{"networks":["10.20.30.3/24"],"unsafe_routes":[],"mtu":1300,
                 "dns":null,"certificate":{"name":"stand-in","not_after":"2030-01-01T00:00:00Z"},
                 "warnings":["This build contains no Bok library and carries no traffic."]}"""

@@ -16,6 +16,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,22 +74,43 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.watch() } }
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) darkColors else lightColors) {
-                // home, import, log, network:ID or apps:ID
+                // home, import, log, join, network:ID, apps:ID, renew:ID or request:ID
                 var place by rememberSaveable { mutableStateOf("home") }
-                val network = model.listing?.networks?.find { it.id == place.substringAfter(':', "") }
-                fun back() {
+                val joining = model.joining
+                val id = place.substringAfter(':', "")
+                val network = model.listing?.networks?.find { it.id == id }
+                fun requested(id: String) = model.requests?.requests.orEmpty().any { it.id == id }
+                fun go(to: String) {
                     if (place == "import") model.discardImport()
-                    place = if (place.startsWith("apps:")) "network:" + place.substringAfter(':') else "home"
+                    joining.leave()
+                    place = to
                 }
+                fun back() = when {
+                    // Only the reply is discarded, the request stays open.
+                    joining.step != null -> joining.discardReply()
+                    place.startsWith("apps:") || place.startsWith("renew:") -> go("network:" + place.substringAfter(':'))
+                    else -> go("home")
+                }
+                fun home() = go("home")
+                fun renew(id: String) = go(if (requested(id)) "request:$id" else "renew:$id")
                 BackHandler(place != "home") { back() }
                 when {
                     place == "import" -> ImportScreen(model, ::back)
                     place == "log" -> LogScreen(model, ::back)
+                    place == "join" -> JoinScreen(model, null, {}, { go("request:$it") }, ::back)
+                    place.startsWith("renew:") && network != null ->
+                        JoinScreen(model, id, { go("join") }, { go("request:$it") }, ::back)
+                    place.startsWith("request:") && (requested(id) || joining.step != null || joining.ready != null) ->
+                        OpenRequestScreen(model, id, ::connect, ::home, ::back)
                     place.startsWith("network:") && network != null ->
-                        NetworkScreen(model, network, ::connect, { place = "apps:" + network.id }, ::back)
+                        NetworkScreen(model, network, ::connect, { renew(network.id) }, { go("apps:" + network.id) }, ::back)
                     place.startsWith("apps:") && network != null ->
                         AppsScreen(network, { app, excluded -> model.excludeApp(network.id, app, excluded) }, ::back)
-                    else -> HomeScreen(model, ::connect) { place = it }
+                    else -> {
+                        // What the page belonged to is gone. Otherwise the first "back" would seem to do nothing.
+                        if (model.listing != null) LaunchedEffect(place) { place = "home" }
+                        HomeScreen(model, ::connect, ::renew, ::go)
+                    }
                 }
             }
         }

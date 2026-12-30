@@ -21,8 +21,20 @@ interface BokCore {
     fun rebind()
     fun status(): String
 
+    /** Creates new keys and a request to join a network. See [RequestResult]. */
+    fun enrollRequest(name: String): String
+
+    /**
+     * Opens the reply to a request. See [ReplyResult]. [knownCa] is null for a new network only: the
+     * library cannot know that a request renews a network, and accepts any CA without it.
+     */
+    fun enrollOpen(state: String, reply: String, knownCa: String?): String
+
     companion object {
         const val INTERFACE = 1
+
+        /** The version of the formats of requests and replies. */
+        const val ENROLL = 1
     }
 }
 
@@ -30,4 +42,11 @@ interface BokCore {
 fun BokCore.interfaceError(): String? {
     val found = interfaceOf(version())
     return if (found == BokCore.INTERFACE) null else "The library has the interface $found instead of ${BokCore.INTERFACE}"
+}
+
+/** An error if the library cannot create requests and open replies in the form that this app was written for. */
+fun BokCore.enrollError(): String? {
+    interfaceError()?.let { return it }
+    val found = enrollOf(version())
+    return if (found == BokCore.ENROLL) null else "The library has the version $found for joining instead of ${BokCore.ENROLL}"
 }

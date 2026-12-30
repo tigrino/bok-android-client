@@ -51,7 +51,7 @@ accessibility service that the user has switched on. Section 12 lists the remain
 | `vpn.UpdateReceiver` | main | Restarts the VPN after an update of the app (section 6) |
 | `vpn.BokVpnService` | `:vpn` | Android's `VpnService`, runs the node |
 | `vpn.ControlService` | `:vpn` | Status for the screens, AIDL interface `IControl` |
-| `vpn.CheckService` | `:check`, isolated | Checks an import, AIDL interface `ICheck` |
+| `vpn.CheckService` | `:check`, isolated | Checks an import, creates requests and opens replies, AIDL interface `ICheck` |
 
 Only `:vpn` and `:check` load the library. A crash of the library ends the process it happens in
 and nothing else. `:check` is an isolated process: it has no permissions, no access to the files of
@@ -76,6 +76,8 @@ interface BokCore {
     fun stop()
     fun rebind()
     fun status(): String
+    fun enrollRequest(name: String): String                                     // section 9.1
+    fun enrollOpen(state: String, reply: String, knownCa: String?): String      // section 9.1
 }
 ```
 
@@ -85,7 +87,7 @@ interface BokCore {
 duplicate of `logFd`, which stays with the caller.
 
 `bok_reload` is not used: a stored network is never edited, new keys or certificates come as a new
-import or by section 9. The functions for creating keys follow with section 9.
+import or by section 9. The functions for creating keys are not needed, because a request creates them.
 
 `version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1}`. If the number of the interface is not 1, every check and every start is
 refused with a message that names the wrong version.
@@ -458,12 +460,12 @@ page of the network show a hint for `SOON` and `EXPIRED`.
 
 | Screen | Content |
 |---|---|
-| Home | Networks with switch and state, hints about certificates, last error, unreadable networks and their removal, import, log |
+| Home | Networks with switch and state, hints about certificates, last error, open requests, what cannot be read and its removal, join, import, log |
 | Import | Section 8.1 |
 | Network | State, devices with VPN addresses and path (direct, through a relay, or unknown), what the VPN carries (routes, DNS servers, warnings of section 8.1), apps outside the VPN, link to always-on VPN, delete |
 | Apps | All apps with a start screen, to be left out of the VPN. A change applies to the next connection, and the screen says so |
 | Log | The last 64 KiB, newest at the end and visible first, version of the library, share after a warning, empty |
-| Join | *Planned*, section 9 |
+| Join, request, reply | Section 9 |
 
 Deleting a connected network disconnects it. A name cannot be changed later. The networks are read again
 whenever the app becomes visible. Every switch and check box has a label for screen readers.
@@ -491,7 +493,7 @@ whenever the app becomes visible. Every switch and check box has a label for scr
   ask the keyboard not to learn. The page recommends files, because other apps may see the
   clipboard.
 
-## 9. Joining a network (*planned*)
+## 9. Joining a network
 
 The device creates its own keys. The administrator answers its request with `bok enroll`. Formats,
 encryption and codes are described in section 13 of `doc/DESIGN.md` in the Bok repository.
@@ -499,10 +501,8 @@ encryption and codes are described in section 13 of `doc/DESIGN.md` in the Bok r
 ### 9.1 Library
 
 ```kotlin
-interface BokCore {
-    fun enrollRequest(name: String): String
-    fun enrollOpen(state: String, reply: String, knownCa: String?): String
-}
+fun enrollRequest(name: String): String
+fun enrollOpen(state: String, reply: String, knownCa: String?): String
 ```
 
 Both run in `:check` through `ICheck`, like the check of an import: a reply comes from outside, and the
@@ -530,14 +530,16 @@ fun sameCheck(typed: String, expected: String): Boolean
 - The parsers never throw. A text without `error` that lacks a field or has one of a wrong type gives
   `Failed` with the code `internal`. `toString` of these classes contains no secret.
 - Codes of a request are `name`, `key` and `internal`, those of a reply `format`, `version`, `other_device`,
-  `other_ca`, `ca` and `internal`. Every other code becomes `internal`.
+  `other_ca`, `ca` and `internal`. Every other code becomes `internal`, also if `error` is not a text.
+- An answer longer than 512 Ki characters gives `internal`. This is more than the library returns for a reply of
+  64 KiB.
 - `network` and `error` are cleaned as in section 3.1. All other texts are kept exactly.
 - All texts except `network` must not be empty. `known` must be a boolean. `created` must be a time
   like `2026-12-30T00:00:00Z`, and times are compared as moments, not as texts. `pki` is the JSON text of the
-  object, whose `ca`, `cert` and `key` must be texts that are not blank.
+  object, unknown fields included, whose `ca`, `cert` and `key` must be texts that are not blank.
 - A zero byte is refused before the library is called: in a name with the code `name`, in a reply with
   `format`, otherwise with `internal`.
-- `sameCheck` removes white space and hyphens from both texts, converts them to upper case, reads O as
+- `sameCheck` removes white space and the hyphen `-` from both texts, converts them to upper case, reads O as
   0, I and L as 1. It is true if both then have 16 characters and are equal.
 
 ### 9.2 Storage
@@ -552,14 +554,15 @@ class RequestStore(context: Context) {
     fun list(): RequestListing
     fun load(id: String): Request?      // null if it is missing or cannot be read
     fun save(request: Request)          // throws IOException, KeyMissingException
+    fun change(id: String, edit: (Request) -> Request)      // nothing if it cannot be read
     fun delete(id: String)
-    fun deleteLost()
+    fun deleteLost()                    // like NetworkStore.deleteLost, networks and requests
 }
 ```
 
 - **The id of a renewal is that of its network**, a new network gets the id of its request. So there is
   at most one renewal for each network, and a file is always replaced as a whole. There is also at most one
-  request for a new network: `save` deletes another one after it has stored the new one.
+  request for a new network: `save` deletes other readable ones after it has stored the new one.
 - A request that replaces another one is only made after a question, because replies to the old one are
   then lost.
 - `asked` is the time of the request in milliseconds since 1970, `networkCode` the code of the network, if the user has typed
@@ -569,8 +572,11 @@ class RequestStore(context: Context) {
   network. For networks it remains the id alone.
 - The key is created only if neither a network nor a request is stored. `KeyMissingException` and the
   removal of unreadable files cover both kinds.
-- `Network` gets two fields, null after an import and if they are missing in a stored file: `created`, the
-  time in the reply, and `renewedBy`, the `check` of the request it comes from.
+- `Network` gets three fields, null if they are missing in a stored file: `created`, the time in the reply,
+  `renewedBy`, the `check` of the request it comes from, both null after an import, and `deviceName`, the name in the
+  certificate. An expired certificate cannot be read any more, and the name is needed to renew it.
+- `RequestStore.list` also deletes unfinished files of both kinds, which remain if the process dies while it writes,
+  because they contain keys.
 - **Remains after a crash:** `list` deletes a request for a new network if a network with its id exists, and a
   renewal if `renewedBy` of its network equals its `check`. Its result was stored, only the deletion is missing.
 - Deleting a network deletes its request first. A renewal whose network is missing or lost can only be
@@ -580,8 +586,8 @@ class RequestStore(context: Context) {
 ### 9.3 Request
 
 1. The user enters a name for the device: 1 to 64 characters, no invisible ones. Spaces at both ends are
-   removed. The model is suggested, for a renewal the name in the present certificate, because rules of
-   the network can depend on it. The library decides whether the name is allowed.
+   removed. The model is suggested, for a renewal the stored `deviceName`, because rules of
+   the network can depend on it. If it was not stored, `check` gives the name, unless the certificate has expired. The library decides whether the name is allowed.
 2. The request is stored first. Only then does the page show it. If storing fails, it shows the
    error and no request, because the administrator could otherwise answer one whose keys are lost.
 3. The page of an open request shows at any time, also after a restart of the app:
@@ -590,6 +596,7 @@ class RequestStore(context: Context) {
    - the steps: "1. Send the request to your administrator. 2. Call the administrator yourself, on a number
      that you already have. 3. Read out the code of your device, and type the code of the network that they
      read to you. 4. When the reply has arrived, come back here and tap *Open reply*."
+   - for a renewal, the steps are the same without the code of the network
    - the field *Code of the network*, for a new network only. It can be filled in during this call, before
      the reply exists, and is stored with the request
    - *Open reply* and *Discard*, the latter after a question, because a reply is then useless
@@ -619,23 +626,29 @@ A reply is read from a file or pasted. More than 64 KiB are refused before the l
 
 - The page says: "Call the administrator yourself, on a number that you already have. Never use a code that
   came with the reply, in a message, or from somebody who called you."
-- The field offers no paste. The page never shows the expected code.
+- The field offers no paste, and refuses every change that adds more than one character at once. The page never shows the expected code.
 - The name of the network is only shown when the code fits, because the sender chooses it and could write
   instructions into it.
 - If the code does not fit, the page says so. The user can correct it as often as necessary. The page adds:
   "If it still does not fit, the reply is not from your administrator. Do not continue."
 - If the user types the code of the device instead, the page says that this is the code of this device.
 
-**Leaving the page.** Until step 5 the result exists only in memory. Changing to another app, for example
+**Leaving the page.** Until step 5 the result exists only in memory. Step 5 stores nothing if the request was
+discarded or replaced meanwhile. The app has only one instance of its screens. Changing to another app, for example
 to telephone, the screen lock and a rotation keep it. *Back* discards it. If Android ends the process, the
 page of the request appears again, and the reply has to be opened again.
+
+**After a refusal in step 4** the page offers to check again, for example after the clock was set, and advises to ask
+the administrator for a new reply.
 
 **Time.** `created` is always shown, with the advice to use the latest one if there are several replies. It is
 what the computer of the administrator said, and is not compared with the clock of the device.
 
 **Connecting again after a renewal.** The app tells the service that the network has changed. If this network is
 connected, being connected or waiting after a crash, the service starts it again as in section 5.1.
-Otherwise it does nothing, so that a disconnection just before is respected (section 5.3). If step 2 of
+Otherwise it does nothing, so that a disconnection just before is respected (section 5.3). If another network is
+being connected at this moment and fails, and the node of this network therefore goes on, it is started again with
+the new settings after that. If step 2 of
 section 5.1 refuses the new settings, the old node goes on and the reason is shown. After a later error the
 VPN is off (section 5.5).
 
@@ -646,10 +659,10 @@ is not possible. The page says that the network can be joined as a new one inste
 |---|---|
 | `format` | The reply is damaged or incomplete. Copy only the text that begins with `bokrep1:`, or use the file |
 | `version` | App and administrator use different versions. Update only from where you installed the app |
-| `other_device` | The reply belongs to another request, perhaps to an older one of this device |
-| `other_ca`, new network | The signature is wrong. Do not use this reply, call the administrator |
+| `other_device` | The reply belongs to another request, perhaps to an older one of this device. The administrator has to answer the open one |
+| `other_ca`, new network | The signature is wrong. Do not use this reply, call the administrator, on a number that you already have |
 | `other_ca`, renewal | The reply does not come from this network. Call the administrator, on a number that you already have |
-| `ca` | The stored CA cannot be used for a renewal |
+| `ca` | The stored CA cannot be used for a renewal. Discard the request and join as a new one |
 | `internal` | An internal error, with the text of the library |
 
 After `other_ca` in a renewal the page offers neither to try without the known CA nor to delete the network,

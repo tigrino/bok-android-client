@@ -7,7 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Section 4: the JSON of a network. */
+/** Sections 4 and 9.2: the JSON of a network. */
 class NetworkTest {
 
     private val id = "3f0c2a5e-8b1d-4c6f-9a7e-0123456789ab"
@@ -25,7 +25,12 @@ class NetworkTest {
         routes: List<String> = listOf("10.20.30.0/24"),
         dnsServers: List<String> = emptyList(),
         excludedApps: Set<String> = emptySet(),
-    ) = Network(id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, excludedApps)
+        created: String? = null,
+        renewedBy: String? = null,
+    ) = Network(
+        id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, excludedApps,
+        created = created, renewedBy = renewedBy,
+    )
 
     private fun assertSame(expected: Network, actual: Network) {
         assertEquals(expected.name, actual.name)
@@ -37,6 +42,8 @@ class NetworkTest {
         assertEquals(expected.routes, actual.routes)
         assertEquals(expected.dnsServers, actual.dnsServers)
         assertEquals(expected.excludedApps, actual.excludedApps)
+        assertEquals(expected.created, actual.created)
+        assertEquals(expected.renewedBy, actual.renewedBy)
     }
 
     private fun roundTrip(network: Network) = assertSame(network, Network.fromJson(id, network.toJson()))
@@ -50,6 +57,40 @@ class NetworkTest {
         roundTrip(network(routes = listOf("192.0.2.0/24", "0.0.0.0/0", "10.20.30.0/24", "::/0")))
         roundTrip(network(dnsServers = listOf("2001:db8::53", "192.0.2.53")))
         roundTrip(network(routes = emptyList(), dnsServers = emptyList()))
+    }
+
+    @Test
+    fun roundTripKeepsTheOriginOfAJoinedNetwork() {
+        roundTrip(network(created = "2026-12-30T00:00:00Z", renewedBy = "WFQG-WM6W-TZKC-FPQQ"))
+        roundTrip(network(created = "2026-12-30T00:00:00Z"))
+        roundTrip(network(renewedBy = "WFQG-WM6W-TZKC-FPQQ"))
+        roundTrip(network(created = "null", renewedBy = "null"))
+    }
+
+    /** The parameters do not have to be given for an import. */
+    @Test
+    fun anImportedNetworkHasNoOrigin() {
+        val imported = Network(id, "home", "bok: {}\n", "bok1:keys", null, "", false, emptyList(), emptyList())
+        for (network in listOf(imported, Network.fromJson(id, imported.toJson()))) {
+            assertNull(network.created)
+            assertNull(network.renewedBy)
+        }
+    }
+
+    /** As stored by a version of the app without these fields. The names in the JSON do not matter here. */
+    @Test
+    fun aStoredNetworkWithoutTheNewFieldsIsRead() {
+        val json = JSONObject(network(pki = "{}", created = "mark 1", renewedBy = "mark 2").toJson())
+        val added = json.keys().asSequence().toSet().filter { json.get(it) == "mark 1" || json.get(it) == "mark 2" }
+        assertEquals("the new fields in the JSON", 2, added.size)
+        added.forEach { json.remove(it) }
+        assertSame(network(pki = "{}"), Network.fromJson(id, json.toString()))
+    }
+
+    @Test
+    fun excludedAppsDoNotChangeTheOrigin() {
+        val network = network(created = "2026-12-30T00:00:00Z", renewedBy = "WFQG-WM6W-TZKC-FPQQ")
+        assertSame(network, network.withExcludedApps(emptySet()))
     }
 
     @Test

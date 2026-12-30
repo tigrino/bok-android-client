@@ -42,7 +42,7 @@ considers, the known gaps and the remaining risks.
 
 ## Joining a network
 
-This is the planned procedure:
+This is the procedure:
 
 1. The phone creates its keys and shows a *request*, as a QR code or a text, and a short code.
    The request contains no secrets.
@@ -52,7 +52,7 @@ This is the planned procedure:
 3. The phone reads the reply. The user types the code of the network, sees what the network will
    carry, and connects.
 
-Existing configurations can be imported as well. This already works.
+Existing configurations can be imported as well.
 
 ## What it does not do
 

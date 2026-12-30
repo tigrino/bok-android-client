@@ -27,6 +27,11 @@ private object NativeBok : BokCore {
     override fun rebind() = Native.rebind()
     override fun status() = Native.status().text().orEmpty()
 
+    override fun enrollRequest(name: String) = Native.enrollRequest(name.toByteArray()).text().orEmpty()
+
+    override fun enrollOpen(state: String, reply: String, knownCa: String?) =
+        Native.enrollOpen(state.toByteArray(), reply.toByteArray(), knownCa?.toByteArray()).text().orEmpty()
+
     private fun ByteArray?.text() = this?.toString(Charsets.UTF_8)
 }
 
@@ -43,4 +48,6 @@ private object Native {
     @JvmStatic external fun stop()
     @JvmStatic external fun rebind()
     @JvmStatic external fun status(): ByteArray?
+    @JvmStatic external fun enrollRequest(name: ByteArray): ByteArray?
+    @JvmStatic external fun enrollOpen(state: ByteArray, reply: ByteArray, knownCa: ByteArray?): ByteArray?
 }

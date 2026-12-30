@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Answers the request of a device for a throwaway network, as an administrator would do it.
+
+    enroll [OPTIONS] REQUEST LIGHTHOUSE
+
+    REQUEST             file with the text from the page of the request, bokreq1:...
+    LIGHTHOUSE          address and port of the lighthouse, for example 203.0.113.10:23817
+    --address NETWORK   VPN address of the device, default: 10.20.30.7/24
+    --name NAME         name in the certificate, default: the name in the request
+    --check CODE        code that the device shows, default: calculated from the request
+    --directory DIR     files of the network, default: app/build/enroll
+
+It needs the programs of the submodule: make -C bok build
+
+The first run creates the network in DIR, later ones use it again. So the reply to a second request
+of the same device is a renewal. Another DIR is another network, with another CA.
+
+    ca.crt, ca.key      the CA of the network
+    keys                the network key
+    phone.yml           configuration of the device, new in each run
+    reply.txt           the reply for the app, replaced in each run
+    reply.txt.crt       the certificate in it
+
+The certificates begin when they are made, so the clock of the device must not be behind.
+The lighthouse has the VPN address 10.20.30.1. This script does not create one.
+
+Only for tests: without --check nobody compares the code of the device. The keys are worthless and
+protect nothing. Even so, they never belong into the repository.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+BIN = os.path.join(PROJECT, "bok", "build", "bin")
+ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+TEMPLATE = """\
+static_host_map:
+  "10.20.30.1": [%s]
+lighthouse:
+  hosts:
+    - 10.20.30.1
+listen:
+  port: 0
+tun:
+  mtu: 1300
+firewall:
+  outbound:
+    - {port: any, proto: any, host: any}
+  inbound:
+    - {port: any, proto: icmp, host: any}
+bok: {}
+"""
+
+
+def fail(text):
+    sys.exit("enroll: " + text)
+
+
+def program(name, *arguments, **options):
+    path = os.path.join(BIN, name)
+    if not os.path.exists(path):
+        fail("%s is missing. Run: make -C bok build" % path)
+    # Without a terminal, bok writes the summary to stderr and asks nothing.
+    result = subprocess.run([path, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True, **options)
+    if result.returncode:
+        fail("%s failed: %s" % (name, result.stderr.decode(errors="replace").strip()))
+    return result
+
+
+def code(value, salt):
+    """bok/doc/DESIGN.md, section 13.4."""
+    number = int.from_bytes(hashlib.pbkdf2_hmac("sha256", value, salt, 65536)[:10], "big")
+    text = "".join(ALPHABET[number >> shift & 31] for shift in range(75, -1, -5))
+    return "-".join(text[i:i + 4] for i in range(0, 16, 4))
+
+
+def read_request(path):
+    """Name and code of a request, section 13.3. bok enroll checks everything again."""
+    try:
+        with open(path, "rb") as f:
+            text = b"".join(f.read(65537).split())
+        if not text.startswith(b"bokreq1:"):
+            fail("%s does not contain a request, bokreq1:..." % path)
+        body = text.partition(b":")[2]
+        raw = base64.b64decode(body + b"=" * (-len(body) % 4), altchars=b"-_", validate=True)
+        if len(raw) < 66 or len(raw) != 65 + raw[64]:
+            fail("the request is incomplete")
+        name = raw[65:].decode()
+    except OSError as e:
+        fail(str(e))
+    except ValueError:
+        fail("the request is damaged")
+    return name, code(hashlib.sha256(b"bok enroll request 1" + raw).digest(), b"bok enroll request check 1")
+
+
+def create_network(directory):
+    present = [name for name in ("ca.crt", "ca.key", "keys") if os.path.exists(os.path.join(directory, name))]
+    if len(present) == 3:
+        return
+    if present:
+        fail("%s contains only a part of a network: %s" % (directory, ", ".join(present)))
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        program("bok-cert", "ca", "-name", "example-net", "-curve", "25519", "-version", "2", "-duration", "8760h",
+                "-out-crt", "ca.crt", "-out-key", "ca.key", cwd=work)
+        with open(os.path.join(work, "keys"), "wb") as f:
+            f.write(program("bok", "keygen").stdout)
+        for name in ("ca.crt", "ca.key", "keys"):
+            os.replace(os.path.join(work, name), os.path.join(directory, name))
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="enroll", usage="enroll [OPTIONS] REQUEST LIGHTHOUSE, enroll -h explains them", add_help=False)
+    parser.add_argument("request")
+    parser.add_argument("lighthouse")
+    parser.add_argument("--address", default="10.20.30.7/24")
+    parser.add_argument("--name")
+    parser.add_argument("--check")
+    parser.add_argument("--directory", default=os.path.join(PROJECT, "app", "build", "enroll"))
+    if len(sys.argv) == 1 or "-h" in sys.argv or "--help" in sys.argv:
+        print(__doc__.strip())
+        return
+    options = parser.parse_args()
+    if not re.fullmatch(r"(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):[0-9]{1,5}", options.lighthouse):
+        fail("the lighthouse must be ADDRESS:PORT, an IPv6 address in brackets")
+    name, device_code = read_request(options.request)
+    directory = os.path.abspath(options.directory)
+    os.umask(0o077)
+    os.makedirs(directory, exist_ok=True)
+    create_network(directory)
+
+    def path(file):
+        return os.path.join(directory, file)
+
+    with open(path("phone.yml"), "w", encoding="utf-8") as f:
+        f.write(TEMPLATE % json.dumps(options.lighthouse))
+    printed = json.loads(program("bok-cert", "print", "-json", "-path", path("ca.crt")).stdout)
+    network_code = code(bytes.fromhex(printed[0]["fingerprint"]), b"bok enroll ca check 1")
+    # bok enroll replaces no file.
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        reply = os.path.join(work, "reply.txt")
+        result = program(
+            "bok", "enroll", "-template", path("phone.yml"), "-out", reply, "-networks", options.address,
+            "-ca-crt", path("ca.crt"), "-ca-key", path("ca.key"), "-keys", path("keys"),
+            "-name=" + (options.name or name), "-check=" + (options.check or device_code),
+            os.path.abspath(options.request),
+        )
+        summary = result.stderr.decode(errors="replace")
+        if network_code not in summary:
+            fail("bok shows another code of the CA than %s:\n%s" % (network_code, summary))
+        for file in ("reply.txt.crt", "reply.txt"):
+            os.replace(os.path.join(work, file), path(file))
+    print("Code of the device:   %s   compare it with the page of the request" % device_code)
+    print("Code of the network:  %s   type it into the app" % network_code)
+    print("Reply:                %s" % path("reply.txt"))
+
+
+main()

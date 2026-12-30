@@ -105,6 +105,35 @@ NATIVE(jbyteArray, start)(JNIEnv *env, jclass class, jbyteArray config, jbyteArr
     return result(env, text);
 }
 
+/* The node key is always a new one. */
+NATIVE(jbyteArray, enrollRequest)(JNIEnv *env, jclass class, jbyteArray name)
+{
+    (void)class;
+    char *n;
+    if (!copy(env, name, &n))
+        return bytes(env, "{\"code\": \"name\", \"error\": \"name: zero byte or not enough memory\"}");
+    char *text = bok_enroll_request(n, NULL);
+    free(n);
+    return result(env, text);
+}
+
+NATIVE(jbyteArray, enrollOpen)(JNIEnv *env, jclass class, jbyteArray state, jbyteArray reply, jbyteArray known_ca)
+{
+    (void)class;
+    char *s = NULL, *r = NULL, *ca = NULL;
+    jbyteArray answer;
+    if (!copy(env, reply, &r))
+        answer = bytes(env, "{\"code\": \"format\", \"error\": \"reply: zero byte or not enough memory\"}");
+    else if (!copy(env, state, &s) || !copy(env, known_ca, &ca))
+        answer = bytes(env, "{\"code\": \"internal\", \"error\": \"state or known_ca: zero byte or not enough memory\"}");
+    else
+        answer = result(env, bok_enroll_open(s, r, ca));
+    free(s);
+    free(r);
+    free(ca);
+    return answer;
+}
+
 NATIVE(jbyteArray, await)(JNIEnv *env, jclass class)
 {
     (void)class;

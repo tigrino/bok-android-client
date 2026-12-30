@@ -5,22 +5,30 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.Process
 import net.tigr.bok.core.createBok
+import net.tigr.bok.core.enrollError
 import net.tigr.bok.core.interfaceError
 import org.json.JSONObject
 
-/** Runs in an isolated process, because nobody has accepted the configuration yet. */
+/** Runs in an isolated process, because nobody has accepted the configuration or the reply yet. */
 class CheckService : Service() {
     private val core by lazy { createBok() }
 
     private val binder = object : ICheck.Stub() {
-        override fun check(config: String, keys: String, pki: String?): String {
-            val error = core.interfaceError() ?: return core.check(config, keys, pki)
-            return JSONObject().put("code", "internal").put("error", error).toString()
-        }
+        override fun check(config: String, keys: String, pki: String?): String =
+            refused(core.interfaceError()) ?: core.check(config, keys, pki)
+
+        override fun enrollRequest(name: String): String =
+            refused(core.enrollError()) ?: core.enrollRequest(name)
+
+        override fun enrollOpen(state: String, reply: String, knownCa: String?): String =
+            refused(core.enrollError()) ?: core.enrollOpen(state, reply, knownCa)
     }
+
+    private fun refused(error: String?): String? =
+        error?.let { JSONObject().put("code", "internal").put("error", it).toString() }
 
     override fun onBind(intent: Intent): IBinder = binder
 
-    /** Ends a check that takes too long, and removes the keys from the memory. */
+    /** Ends a call that takes too long, and removes the keys from the memory. */
     override fun onDestroy() = Process.killProcess(Process.myPid())
 }

@@ -18,6 +18,7 @@ import androidx.lifecycle.viewModelScope
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -37,6 +38,8 @@ import net.tigr.bok.data.Listing
 import net.tigr.bok.data.Network
 import net.tigr.bok.data.NetworkStore
 import net.tigr.bok.data.Problem
+import net.tigr.bok.data.RequestListing
+import net.tigr.bok.data.RequestStore
 import net.tigr.bok.data.Summary
 import net.tigr.bok.data.Wish
 import net.tigr.bok.vpn.BokVpnService
@@ -78,35 +81,59 @@ data class ImportForm(
     }
 }
 
+/** The result of a check. The confirmations belong to this result only. */
+class Checked(val result: CheckResult, val takeover: Takeover?) {
+    var trafficConfirmed by mutableStateOf(false)
+    var dnsConfirmed by mutableStateOf(false)
+    val confirmed: Boolean
+        get() = takeover != null && (!takeover.allTraffic || trafficConfirmed) &&
+            (takeover.dnsServers.isEmpty() || dnsConfirmed)
+
+    /** The network to store, or null if it was refused or not confirmed. */
+    fun network(
+        id: String, name: String, config: String, keys: String, pki: String?,
+        excludedApps: Set<String> = emptySet(), created: String? = null, renewedBy: String? = null,
+    ): Network? {
+        val valid = result as? CheckResult.Valid ?: return null
+        if (takeover == null || !confirmed) return null
+        return Network(
+            id, name, config, keys, pki,
+            notAfter = valid.notAfter, allTraffic = takeover.allTraffic,
+            routes = takeover.routes.map { it.toString() }, dnsServers = takeover.dnsServers,
+            excludedApps = excludedApps, created = created, renewedBy = renewedBy, deviceName = valid.deviceName,
+        )
+    }
+}
+
 class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val store = NetworkStore(app)
+    private val requestStore = RequestStore(app)
     private val log = LogFile(app)
     private val tracker = HealthTracker()
 
+    val joining = Joining(this, app, viewModelScope, store, requestStore)
+
     /** Null until the networks have been read. */
     var listing by mutableStateOf<Listing?>(null)
+        private set
+    var requests by mutableStateOf<RequestListing?>(null)
         private set
     var connection by mutableStateOf(Connection())
         private set
     var form by mutableStateOf(ImportForm())
         private set
-    var checked by mutableStateOf<CheckResult?>(null)
+    var checked by mutableStateOf<Checked?>(null)
         private set
     var checking by mutableStateOf(false)
         private set
-    /** Belongs to a valid result in [checked]. */
-    var takeover by mutableStateOf<Takeover?>(null)
-        private set
     var saving by mutableStateOf(false)
         private set
-    var trafficConfirmed by mutableStateOf(false)
-    var dnsConfirmed by mutableStateOf(false)
     var version by mutableStateOf("")
         private set
 
     private val lastError = LastError(app)
 
-    /** Changes of networks happen one after the other. */
+    /** Changes of networks and requests happen one after the other. */
     private val changes = Mutex()
 
     /**
@@ -149,8 +176,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() = unbind()
 
-    private fun reload() = viewModelScope.launch {
-        listing = withContext(Dispatchers.IO) { store.list() }
+    /** In the same order as the changes, so that an older list never replaces a newer one. */
+    fun reload() = viewModelScope.launch {
+        changes.withLock {
+            val (networks, open) = withContext(Dispatchers.IO) { store.list() to requestStore.list() }
+            listing = networks
+            requests = open
+        }
     }
 
     /** Runs while the app is visible. */
@@ -234,33 +266,35 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun edit(next: ImportForm) {
         form = next
-        show(null, null)
+        checked = null
     }
 
-    /** Confirmations belong to one result. */
-    private fun show(result: CheckResult?, takeover: Takeover?) {
-        checked = result
-        this.takeover = takeover
-        trafficConfirmed = false
-        dnsConfirmed = false
-    }
+    private var checkTask: Job? = null
 
-    fun check() = viewModelScope.launch {
+    fun check() {
         val input = form
         checking = true
-        val result = checkIsolated(input) ?: CheckResult.Invalid("internal", app.getString(R.string.check_crashed))
-        val refused = withContext(Dispatchers.Default) { result is CheckResult.Valid && mtuTooSmall(result) }
-        val next = if (refused) CheckResult.Invalid("config", app.getString(R.string.mtu_too_small)) else result
-        val takeover = withContext(Dispatchers.Default) { (next as? CheckResult.Valid)?.let(::Takeover) }
-        checking = false
-        // The input may have changed meanwhile, then the result means nothing.
-        if (form == input) show(next, takeover)
+        checkTask = viewModelScope.launch {
+            val result = examine(input.config, input.keys, input.pki)
+            checking = false
+            // The input may have changed meanwhile, then the result means nothing.
+            if (form == input) checked = result
+        }
     }
 
-    /** Returns null if the process of the check has ended or does not answer. */
-    private suspend fun checkIsolated(input: ImportForm): CheckResult? {
+    /** Everything that a configuration has to pass before it may be stored. */
+    suspend fun examine(config: String, keys: String, pki: String?): Checked {
+        val result = isolated { CheckResult.parse(it.check(config, keys, pki)) }
+            ?: CheckResult.Invalid("internal", app.getString(R.string.check_crashed))
+        val refused = withContext(Dispatchers.Default) { result is CheckResult.Valid && mtuTooSmall(result) }
+        val next = if (refused) CheckResult.Invalid("config", app.getString(R.string.mtu_too_small)) else result
+        return Checked(next, withContext(Dispatchers.Default) { (next as? CheckResult.Valid)?.let(::Takeover) })
+    }
+
+    /** Calls the library in the isolated process. Returns null if that has ended or does not answer. */
+    suspend fun <T : Any> isolated(call: (ICheck) -> T): T? {
         val connected = CompletableDeferred<ICheck>()
-        val answer = CompletableDeferred<CheckResult?>()
+        val answer = CompletableDeferred<T?>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
                 connected.complete(ICheck.Stub.asInterface(service))
@@ -277,7 +311,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 viewModelScope.launch(Dispatchers.IO) {
                     answer.complete(
                         try {
-                            CheckResult.parse(service.check(input.config, input.keys, input.pki))
+                            call(service)
                         } catch (e: RemoteException) {
                             null
                         } catch (e: RuntimeException) {
@@ -295,24 +329,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Calls [done] with null, or with a text if it failed. The input is kept in this case. */
     fun saveImport(done: (error: Int?) -> Unit) {
-        val result = checked as? CheckResult.Valid ?: return
-        val takeover = takeover ?: return
         if (saving) return
-        saving = true
         val f = form
-        val network = Network(
-            NetworkStore.newId(), f.name.trim(), f.config, f.keys, f.pki,
-            notAfter = result.notAfter, allTraffic = takeover.allTraffic,
-            routes = takeover.routes.map { it.toString() }, dnsServers = takeover.dnsServers,
-        )
+        val network = checked?.network(NetworkStore.newId(), f.name.trim(), f.config, f.keys, f.pki) ?: return
+        saving = true
         viewModelScope.launch {
-            val error = try {
-                withContext(Dispatchers.IO) { changes.withLock { store.save(network) } }
+            val error = attempt {
+                store.save(network)
                 null
-            } catch (e: KeyMissingException) {
-                R.string.error_key_missing
-            } catch (e: IOException) {
-                R.string.error_not_saved
             }
             saving = false
             if (error == null) reload()
@@ -323,7 +347,21 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun discardImport() = edit(ImportForm())
+    /** Stores something. Returns null, or a text if it failed. [action] can return a text of its own. */
+    suspend fun attempt(action: () -> Int?): Int? = try {
+        changes.withLock { withContext(Dispatchers.IO) { action() } }
+    } catch (e: KeyMissingException) {
+        R.string.error_key_missing
+    } catch (e: IOException) {
+        R.string.error_not_saved
+    }
+
+    /** Also ends a check, because its process must not create keys for a request while it works on a hostile input. */
+    fun discardImport() {
+        checkTask?.cancel()
+        checking = false
+        edit(ImportForm())
+    }
 
     fun excludeApp(id: String, app: String, excluded: Boolean) = change {
         store.change(id) { it.withExcludedApps(if (excluded) it.excludedApps + app else it.excludedApps - app) }
@@ -338,7 +376,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun removeLost() = change { store.deleteLost() }
+    fun discardRequest(id: String) = change { requestStore.delete(id) }
+
+    fun removeLost() = change {
+        store.deleteLost()
+    }
 
     private fun change(action: () -> Unit) = viewModelScope.launch {
         try {

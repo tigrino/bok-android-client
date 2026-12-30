@@ -87,44 +87,54 @@ fun ImportScreen(model: MainViewModel, back: () -> Unit) {
             Button({ model.check() }, enabled = form.complete && !model.checking) {
                 Text(stringResource(if (model.checking) R.string.checking else R.string.check))
             }
-            when (val result = model.checked) {
-                null -> Unit
-                is CheckResult.Invalid -> {
-                    Text(
-                        stringResource(result.title), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(result.error)
-                }
-                is CheckResult.Valid -> {
-                    Text(
-                        stringResource(R.string.check_ok), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    val addresses = result.networks.joinToString { "${it.address}/${it.length}" }
-                    Text(stringResource(R.string.check_summary, result.deviceName, addresses, localDate(result.notAfter)))
-                    result.warnings.forEach { Text(it) }
-                    val takeover = model.takeover ?: return@Column
-                    Text(stringResource(R.string.carries, takeover.routes.joinToString()))
-                    val allTraffic = takeover.allTraffic
-                    val servers = takeover.dnsServers
-                    if (allTraffic) {
-                        Confirmation(stringResource(R.string.all_traffic), model.trafficConfirmed) { model.trafficConfirmed = it }
-                        Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (servers.isNotEmpty()) {
-                        Confirmation(stringResource(R.string.own_dns, servers.joinToString()), model.dnsConfirmed) { model.dnsConfirmed = it }
-                    }
-                    DnsWarning(allTraffic && servers.isEmpty(), takeover.dnsOutside)
-                    val domains = result.dns?.searchDomains.orEmpty()
-                    if (domains.isNotEmpty()) Text(stringResource(R.string.search_domains, domains.joinToString()))
-                    val confirmed = (!allTraffic || model.trafficConfirmed) && (servers.isEmpty() || model.dnsConfirmed)
-                    Button({ model.saveImport { error -> if (error == null) back() else saveError = error } }, enabled = confirmed && !model.saving) { Text(stringResource(R.string.save)) }
-                    saveError?.let { ErrorText(stringResource(it)) }
-                }
+            val checked = model.checked
+            if (checked != null) CheckedResult(checked)
+            if (checked?.result is CheckResult.Valid) {
+                Button(
+                    { model.saveImport { error -> if (error == null) back() else saveError = error } },
+                    enabled = checked.confirmed && !model.saving,
+                ) { Text(stringResource(R.string.save)) }
+                saveError?.let { ErrorText(stringResource(it)) }
             }
         }
     }
+}
+
+/** Everything that a configuration takes over, with the statements to confirm, or why it is refused. */
+@Composable
+fun CheckedResult(checked: Checked) {
+    val result = when (val r = checked.result) {
+        is CheckResult.Invalid -> {
+            Text(
+                stringResource(r.title), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium,
+            )
+            Text(r.error)
+            return
+        }
+        is CheckResult.Valid -> r
+    }
+    Text(
+        stringResource(R.string.check_ok), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.titleMedium,
+    )
+    val addresses = result.networks.joinToString { "${it.address}/${it.length}" }
+    Text(stringResource(R.string.check_summary, result.deviceName, addresses, localDate(result.notAfter)))
+    result.warnings.forEach { Text(it) }
+    val takeover = checked.takeover ?: return
+    Text(stringResource(R.string.carries, takeover.routes.joinToString()))
+    val allTraffic = takeover.allTraffic
+    val servers = takeover.dnsServers
+    if (allTraffic) {
+        Confirmation(stringResource(R.string.all_traffic), checked.trafficConfirmed) { checked.trafficConfirmed = it }
+        Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
+    }
+    if (servers.isNotEmpty()) {
+        Confirmation(stringResource(R.string.own_dns, servers.joinToString()), checked.dnsConfirmed) { checked.dnsConfirmed = it }
+    }
+    DnsWarning(allTraffic && servers.isEmpty(), takeover.dnsOutside)
+    val domains = result.dns?.searchDomains.orEmpty()
+    if (domains.isNotEmpty()) Text(stringResource(R.string.search_domains, domains.joinToString()))
 }
 
 @Composable
@@ -136,7 +146,7 @@ private fun Confirmation(text: String, checked: Boolean, change: (Boolean) -> Un
 
 /** A text that can be pasted or read from a file. */
 @Composable
-private fun FileField(@StringRes label: Int, value: String, secret: Boolean = false, change: (String) -> Unit) {
+fun FileField(@StringRes label: Int, value: String, secret: Boolean = false, change: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val currentChange by rememberUpdatedState(change)

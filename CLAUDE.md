@@ -12,8 +12,8 @@ removes a file or section.
 | `app/build.gradle.kts` | Build of the app, versions of Android |
 | `app/src/main/AndroidManifest.xml` | Permissions, services and their processes |
 | `app/src/main/aidl/` | Interfaces between the processes |
-| `app/src/main/kotlin/net/tigr/bok/core/` | Library interface, its results, routes, state of the connection. No Android classes |
-| `app/src/main/kotlin/net/tigr/bok/data/` | Networks, encrypted storage, the wish to be connected |
+| `app/src/main/kotlin/net/tigr/bok/core/` | Library interface, its results, requests and replies, routes, state of the connection. No Android classes |
+| `app/src/main/kotlin/net/tigr/bok/data/` | Networks, open requests, encrypted storage, the wish to be connected |
 | `app/src/main/kotlin/net/tigr/bok/vpn/` | VPN service, check, recovery, notifications, log |
 | `app/src/main/kotlin/net/tigr/bok/ui/` | Screens |
 | `app/src/main/res/` | Texts, icons, theme, backup rules |
@@ -21,7 +21,7 @@ removes a file or section.
 | `app/src/library/` | Connection to the library (JNI), for debug and release builds |
 | `app/src/standin/` | Stand-in for the library, only for `test/device/run.py`, never published |
 | `app/src/test/`, `app/src/androidTest/` | Unit tests, tests inside the app on a device. Written from `doc/DESIGN.md`, not from the code |
-| `test/device/` | Tests of the installed app from outside, through adb |
+| `test/device/` | Tests of the installed app from outside, through adb, and scripts that make throwaway networks and replies |
 | `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/` | Build settings, versions and checksums of tools and libraries |
 | `CLAUDE.md` | This map |
 | `LICENSE` | MIT licence |

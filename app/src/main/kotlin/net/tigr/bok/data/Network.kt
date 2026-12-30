@@ -19,9 +19,18 @@ class Network(
     val routes: List<String>,
     val dnsServers: List<String>,
     val excludedApps: Set<String> = emptySet(),
+    /** The time in the reply that this network comes from, null after an import. */
+    val created: String? = null,
+    /** The code of the request that this network comes from, null after an import. */
+    val renewedBy: String? = null,
+    /** The name in the certificate, null for networks that were stored before this field existed. */
+    val deviceName: String? = null,
 ) {
+    /** The CA certificates in [pki], or null if only [config] has them. */
+    val ca: String? get() = pki?.let { JSONObject(it).optString("ca") }?.takeIf { it.isNotBlank() }
+
     fun withExcludedApps(apps: Set<String>) =
-        Network(id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, apps)
+        Network(id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, apps, created, renewedBy, deviceName)
 
     fun summary() = Summary(id, name, notAfter, allTraffic, routes, dnsServers, excludedApps)
 
@@ -35,6 +44,9 @@ class Network(
         .put("routes", JSONArray(routes))
         .put("dns_servers", JSONArray(dnsServers))
         .put("excluded_apps", JSONArray(excludedApps.sorted()))
+        .put("created", created ?: JSONObject.NULL)
+        .put("renewed_by", renewedBy ?: JSONObject.NULL)
+        .put("device_name", deviceName ?: JSONObject.NULL)
         .toString()
 
     // No secrets in logs or messages.
@@ -44,17 +56,21 @@ class Network(
         fun fromJson(id: String, text: String): Network {
             val o = JSONObject(text)
             fun texts(name: String) = o.getJSONArray(name).let { a -> (0 until a.length()).map { a.getString(it) } }
+            fun textOrNull(name: String) = if (o.isNull(name)) null else o.getString(name)
             return Network(
                 id = id,
                 name = o.getString("name"),
                 config = o.getString("config"),
                 keys = o.getString("keys"),
-                pki = if (o.isNull("pki")) null else o.getString("pki"),
+                pki = textOrNull("pki"),
                 notAfter = o.getString("not_after"),
                 allTraffic = o.getBoolean("all_traffic"),
                 routes = texts("routes"),
                 dnsServers = texts("dns_servers"),
                 excludedApps = texts("excluded_apps").toSet(),
+                created = textOrNull("created"),
+                renewedBy = textOrNull("renewed_by"),
+                deviceName = textOrNull("device_name"),
             )
         }
 
