@@ -12,6 +12,8 @@ What the app does:
 - Shows which devices are connected, directly or through a relay, and names the likely cause if a connection fails
 - Stores networks and keys encrypted with a key of Android's keystore
 
+What it cannot do yet: resolve the names of the computers in your network. Use their addresses.
+
 What it cannot do: hide that, when and how much two devices communicate, or get through networks that block all UDP or admit only known protocols.
 
 Bok is free and open source under the MIT licence. It contains no advertising, no tracking and no updater. The camera is only used to scan an invitation, and no picture is stored.

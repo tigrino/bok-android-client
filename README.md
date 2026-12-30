@@ -83,6 +83,8 @@ Existing configurations can be imported as well.
 
 ## What it does not do
 
+- It does not resolve the names of the computers in the network yet. Use their addresses, such as 10.20.30.5. This is planned for
+  version 1.1.0. A DNS server in the network can be set in the configuration, but Android then sends all lookups to it.
 - The limits of Bok apply. It does not hide that, when and how much two devices communicate,
   and it does not help in networks that block all UDP or admit only known protocols.
 - Bok nodes cannot talk to plain Nebula nodes.
