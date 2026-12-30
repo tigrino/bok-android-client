@@ -851,7 +851,7 @@ Android 15. The provider is known from `LinkProperties.privateDnsServerName` of 
 A configuration decides which names it takes over. Import, reply and invitation therefore show, together with section 8.1:
 
 - all zones: "Names that end in .bok lead into this network"
-- all fixed names with their addresses. `check` does not return them, so they come from `names` in `:check`
+- all fixed names with their addresses, from `names.hosts` of `check`
 - with `dns`: "Names in example.com are looked up by 10.20.30.5", or "All name lookups go to 10.20.30.5" if `match_domains` is empty
 
 A zone other than `bok`, `internal` or one below `home.arpa` needs a check box of its own, also for an invitation: "All names in example.com, also those of
@@ -871,7 +871,8 @@ kind 3 says that there is a new list. Other kinds are ignored.
 - **Android 10 and newer:** `DnsResolver.rawQuery`. It respects Private DNS and uses Android's cache of that network.
 - **Android 8 and 9, and names in `.local` on all versions:** `Network.getAllByName` for the types A and AAAA, with a TTL of 60 seconds. Other types get an answer without content. Android then takes
   care of encryption, retries and mDNS, and the app does not have to read messages from a foreign network. At most 32 of these run at once.
-- Every query gets exactly one answer, after 10 seconds at the latest. At most 200 are open, a further one gets the empty answer, because Android allows 256 for the whole app, and the node needs some for itself.
+- Every query gets exactly one answer, after 10 seconds at the latest. At most 200 are open, because Android allows 256 for the whole app, and the node needs some
+  for itself. A further one ends the oldest, which gets the empty answer. If new ones were refused instead, an app could block all others with a few names whose servers never answer.
 - **No answer lives longer than 60 seconds.** The library limits it. Android keeps the answers for the VPN and not for the network they come from, so a forged answer of a WLAN would otherwise go along into the
   next network.
 - What the user looks up is never logged, not even the number of queries.
@@ -884,7 +885,8 @@ kind 3 says that there is a new list. Other kinds are ignored.
 The text `stored` of the library is kept for each network in a file of its own in the directory `names`, encrypted like networks (section 4). The text `names:` and the id are authenticated with it.
 
 - **Only `:vpn` writes and only one thread does it,** the one that starts and ends nodes. It reads the text from the library after kind 3, once after `startNames`, and after a node has ended, always before the next
-  one is started. The library does not say which node its answer belongs to, so this order is the only protection against storing the list of one network for another.
+  one is started. The answer contains in `node` the fingerprint of the certificate of its node. It is stored only if this is the certificate
+  of the network. The order and this comparison both prevent that the list of one network is stored for another.
 - The stored list is read after the last one was written. It is written only if it has changed, at most once in 10 seconds, and the last one before the service ends.
 - `:vpn` never creates the key, and writes only for a network that still exists. Lists count neither for the creation of the key nor for lost networks (section 4). The main process
   removes the list with its network, and lists whose network has no file. It never touches unfinished files of `:vpn`.
@@ -940,14 +942,16 @@ The network counts as connected. If a fixed provider keeps the servers of `dns` 
 
 ```kotlin
 // core
-data class Names(val zones: List<String>, val servers: List<String>, val searchDomains: List<String>)       // in CheckResult.Valid, null if missing
+data class FixedName(val names: List<String>, val addresses: List<String>)
+data class Names(val zones: List<String>, val servers: List<String>, val searchDomains: List<String>, val hosts: List<FixedName>)    // in CheckResult.Valid, null if missing
 data class Host(val names: List<String>, val certificate: String?, val addresses: List<String>, val problem: String?)
 sealed interface HostList {
     data class Hosts(val zones: List<String>, val hosts: List<Host>) : HostList
     data class Failed(val code: String) : HostList
     companion object { fun parse(text: String): HostList }
 }
-fun storedNames(text: String): String?      // only the field "stored" of the answer, null if there is none
+data class StoredNames(val node: String, val text: String)
+fun storedNames(text: String): StoredNames?      // only the fields "node" and "stored" of the answer, null if one is missing
 interface BokCore {
     fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String?
     fun names(config: String?, pki: String?, names: String?): String
@@ -966,5 +970,5 @@ odd certificate must not hide all others. A library without `"names": 1` is refu
 - Apps that are left out of the VPN, and browsers with a DNS provider of their own, do not find the names.
 - While the VPN is off or being connected, a name can go to the DNS server of the network below. "Block connections without VPN" reduces that. There are reports that Android lets lookups pass in spite of it.
 - An open tab or a bookmark with `http://nas.bok/` can be loaded again while the VPN is off. A hostile WLAN can then answer, and gets the cookies of the page. Only HTTPS on the device prevents this.
-- With lookups on, an app that asks very many names can disturb the lookups of others.
+- With lookups on, an app that asks hundreds of names a second can disturb the lookups of others.
 - Measured so far only with Android 15 and Chrome 124. Android 8, 9, 10 and 16 have to be tested: answers larger than the MTU, the search domain, the refusal of port 853, and when `privateDnsServerName` appears.
