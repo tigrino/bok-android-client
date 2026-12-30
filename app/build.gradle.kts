@@ -6,14 +6,37 @@ plugins {
 // Fewer make test builds faster: -PbokAbis=x86_64
 val bokAbis = providers.gradleProperty("bokAbis").getOrElse("arm64-v8a,armeabi-v7a,x86_64,x86").split(",")
 
+// The key and its passwords are never part of the repository. They come from the owner's
+// ~/.gradle/gradle.properties or from the environment. Without them, as on the servers of
+// F-Droid, the release is built without a signature.
+val releaseKeystore = (providers.gradleProperty("tigrKeystoreFile").orNull ?: System.getenv("ANDROID_KEYSTORE_FILE"))
+    ?.let { File(it) }?.takeIf { it.exists() }
+
 android {
-    namespace = "io.github.tigrino.bok"
+    namespace = "net.tigr.bok"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
     ndkVersion = "29.0.14206865"
 
+    signingConfigs {
+        create("release") {
+            if (releaseKeystore != null) {
+                storeFile = releaseKeystore
+                storePassword = providers.gradleProperty("tigrKeystorePassword").orNull
+                    ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = "bok"
+                keyPassword = providers.gradleProperty("tigrKeyPassword").orNull
+                    ?: System.getenv("ANDROID_KEY_PASSWORD")
+                // Only version 3 allows to replace the key later without a new installation.
+                enableV3Signing = true
+            }
+        }
+    }
+
+    // F-Droid reads the name and both versions from this text, so they have to be literals.
+    // versionName is the tag of the release without its "v".
     defaultConfig {
-        applicationId = "io.github.tigrino.bok"
+        applicationId = "net.tigr.bok"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -36,6 +59,7 @@ android {
     }
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release").takeIf { releaseKeystore != null }
             vcsInfo.include = false
         }
         // Only for test/device/run.py: a debug build with a stand-in instead of the library. It
@@ -57,6 +81,9 @@ android {
         abortOnError = true
     }
 }
+
+// F-Droid finds the published file by its name.
+base.archivesName = "bok-${android.defaultConfig.versionName}"
 
 val bokDirectory = rootDir.resolve("bok")
 

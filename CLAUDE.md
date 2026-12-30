@@ -12,10 +12,10 @@ removes a file or section.
 | `app/build.gradle.kts` | Build of the app, versions of Android |
 | `app/src/main/AndroidManifest.xml` | Permissions, services and their processes |
 | `app/src/main/aidl/` | Interfaces between the processes |
-| `app/src/main/kotlin/io/github/tigrino/bok/core/` | Library interface, its results, routes, state of the connection. No Android classes |
-| `app/src/main/kotlin/io/github/tigrino/bok/data/` | Networks, encrypted storage, the wish to be connected |
-| `app/src/main/kotlin/io/github/tigrino/bok/vpn/` | VPN service, check, recovery, notifications, log |
-| `app/src/main/kotlin/io/github/tigrino/bok/ui/` | Screens |
+| `app/src/main/kotlin/net/tigr/bok/core/` | Library interface, its results, routes, state of the connection. No Android classes |
+| `app/src/main/kotlin/net/tigr/bok/data/` | Networks, encrypted storage, the wish to be connected |
+| `app/src/main/kotlin/net/tigr/bok/vpn/` | VPN service, check, recovery, notifications, log |
+| `app/src/main/kotlin/net/tigr/bok/ui/` | Screens |
 | `app/src/main/res/` | Texts, icons, theme, backup rules |
 | `bok/`, `.gitmodules` | Submodule: source code of the Bok library at a fixed commit. Changes belong into its own repository |
 | `app/src/library/` | Connection to the library (JNI), for debug and release builds |

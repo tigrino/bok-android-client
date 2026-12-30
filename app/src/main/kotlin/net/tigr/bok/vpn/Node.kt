@@ -1,0 +1,17 @@
+package net.tigr.bok.vpn
+
+import net.tigr.bok.core.BokCore
+import net.tigr.bok.core.createBok
+
+/** The library and what both services of this process know about its node. */
+object Node {
+    val core: BokCore by lazy { createBok() }
+
+    /** The network that is connected or being connected. */
+    @Volatile
+    var currentId: String? = null
+
+    /** The node of [currentId] does not run yet, but perhaps still that of another network. */
+    @Volatile
+    var starting = false
+}

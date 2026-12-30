@@ -1,0 +1,167 @@
+package net.tigr.bok.core
+
+import java.time.Instant
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+data class Dns(val servers: List<String>, val searchDomains: List<String>, val matchDomains: List<String>)
+
+/** Result of the check of a network, before anything is started. */
+sealed interface CheckResult {
+    data class Valid(
+        val networks: List<Prefix>,
+        val routes: List<Prefix>,
+        val mtu: Int,
+        val deviceName: String,
+        val notAfter: String,
+        val dns: Dns?,
+        val warnings: List<String>,
+    ) : CheckResult
+
+    data class Invalid(val code: String, val error: String) : CheckResult
+
+    companion object {
+        private val CODES =
+            setOf("config", "keys", "ca", "cert", "key", "cert_expired", "cert_not_yet_valid", "internal")
+
+        fun parse(text: String): CheckResult = try {
+            if (text.length > MAX_ANSWER) throw JSONException("too long")
+            val o = JSONObject(text)
+            if (o.has("error")) {
+                Invalid((o.opt("code") as? String)?.takeIf { it in CODES } ?: "internal", clean(o.text("error")))
+            } else {
+                val certificate = o.getJSONObject("certificate")
+                Valid(
+                    networks = o.getJSONArray("networks").limit(MAX_NETWORKS).texts().map { it.toPrefix() }
+                        .ifEmpty { throw JSONException("no network") },
+                    routes = o.listOrNull("unsafe_routes").limit(MAX_ROUTES).objects().map { it.text("route").toPrefix() },
+                    mtu = (o.get("mtu") as? Int)?.takeIf { it > 0 } ?: throw JSONException("mtu is not a positive number"),
+                    deviceName = clean(certificate.text("name")),
+                    notAfter = certificate.text("not_after").also(::requireTime),
+                    dns = o.objectOrNull("dns")?.let {
+                        Dns(
+                            it.listOrNull("servers").limit(MAX_DNS).texts().map(::address),
+                            it.listOrNull("search_domains").limit(MAX_DNS).texts().map(::clean),
+                            it.listOrNull("match_domains").limit(MAX_DNS).texts().map(::clean),
+                        )
+                    },
+                    warnings = o.listOrNull("warnings").limit(MAX_WARNINGS).texts().map(::clean),
+                )
+            }
+        } catch (e: JSONException) {
+            unexpected()
+        } catch (e: StackOverflowError) {
+            // Android's parser has no limit for nested values.
+            unexpected()
+        }
+
+        private fun unexpected() = Invalid("internal", "unexpected answer of the library")
+    }
+}
+
+data class Peer(
+    /** Null during the first handshake. */
+    val name: String?,
+    val addresses: List<String>,
+    val remote: String?,
+    val relayed: Boolean,
+    val pending: Boolean,
+    val lighthouse: Boolean,
+)
+
+data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTime: Long) {
+    val lighthouseReached: Boolean get() = peers.any { it.lighthouse && !it.pending }
+
+    companion object {
+        val STOPPED = NodeStatus("stopped", emptyList(), 0)
+
+        fun parse(text: String): NodeStatus = try {
+            val o = JSONObject(text)
+            NodeStatus(
+                state = o.text("state").also { if (it !in STATES) throw JSONException("unknown state") },
+                peers = o.listOrNull("peers").objects().map { p ->
+                    Peer(
+                        name = p.textOrNull("name")?.let(::clean),
+                        addresses = p.listOrNull("vpn_addrs").texts(),
+                        remote = p.textOrNull("remote"),
+                        relayed = (p.listOrNull("relays")?.length() ?: 0) > 0,
+                        pending = p.optBoolean("pending"),
+                        lighthouse = p.optBoolean("lighthouse"),
+                    )
+                },
+                droppedForTime = o.objectOrNull("bok")?.objectOrNull("counters")?.optLong("bok.drop.time") ?: 0,
+            )
+        } catch (e: JSONException) {
+            STOPPED
+        } catch (e: StackOverflowError) {
+            STOPPED
+        }
+
+        private val STATES = setOf("stopped", "starting", "running", "stopping")
+    }
+}
+
+/** The number of the interface in the answer of [BokCore.version], or null. */
+fun interfaceOf(version: String): Int? = try {
+    JSONObject(version).opt("interface") as? Int
+} catch (e: JSONException) {
+    null
+}
+
+private const val MAX_ANSWER = 256 shl 10
+private const val MAX_SHOWN = 500
+
+// Far more than real networks have. They keep a hostile configuration from blocking the app.
+private const val MAX_NETWORKS = 100
+private const val MAX_ROUTES = 1000
+private const val MAX_DNS = 16
+private const val MAX_WARNINGS = 100
+
+private fun JSONArray?.limit(most: Int): JSONArray? =
+    if (this != null && length() > most) throw JSONException("too many entries") else this
+
+private fun requireTime(text: String) {
+    if (expiry(text, Instant.EPOCH) == Expiry.UNKNOWN) throw JSONException("not a time")
+}
+
+/** An address of a server in canonical form. */
+private fun address(text: String): String =
+    (Prefix.parse("$text/128") ?: Prefix.parse("$text/32"))?.address ?: throw JSONException("not an address")
+
+/**
+ * The library can quote a configuration that nobody trusts yet. Line breaks and invisible
+ * characters could make its texts look like those of the app.
+ */
+internal fun clean(text: String): String = buildString {
+    var i = 0
+    while (i < text.length && length < MAX_SHOWN) {
+        val c = text.codePointAt(i)
+        i += Character.charCount(c)
+        when (Character.getType(c).toByte()) {
+            Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
+            Character.SURROGATE, Character.UNASSIGNED -> append(' ')
+            else -> if (length + Character.charCount(c) <= MAX_SHOWN) appendCodePoint(c) else return@buildString
+        }
+    }
+}
+
+// The getters of org.json convert numbers to texts and differ between Android and the version
+// used in tests, therefore these strict ones.
+
+private fun JSONObject.text(name: String): String = textOrNull(name) ?: throw JSONException("$name is missing")
+
+private fun JSONObject.textOrNull(name: String): String? =
+    if (isNull(name)) null else get(name) as? String ?: throw JSONException("$name is not a text")
+
+private fun JSONObject.listOrNull(name: String): JSONArray? = if (isNull(name)) null else getJSONArray(name)
+
+private fun JSONObject.objectOrNull(name: String): JSONObject? = if (isNull(name)) null else getJSONObject(name)
+
+private fun JSONArray?.texts(): List<String> = if (this == null) emptyList() else
+    (0 until length()).map { get(it) as? String ?: throw JSONException("not a text") }
+
+private fun JSONArray?.objects(): List<JSONObject> =
+    if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
+
+private fun String.toPrefix() = Prefix.parse(this) ?: throw JSONException("not a prefix")

@@ -1,4 +1,4 @@
-/* Connects io.github.tigrino.bok.core.Native with the library, see bok.h.
+/* Connects net.tigr.bok.core.Native with the library, see bok.h.
  *
  * Texts are passed as UTF-8 in byte arrays, because the text functions of JNI use another
  * encoding and fail with characters outside of it. */
@@ -10,7 +10,7 @@
 
 #include "bok.h"
 
-#define NATIVE(type, name) JNIEXPORT type JNICALL Java_io_github_tigrino_bok_core_Native_##name
+#define NATIVE(type, name) JNIEXPORT type JNICALL Java_net_tigr_bok_core_Native_##name
 
 /* Copies an argument. A missing one becomes NULL. Returns false, with nothing to release, if
  * there is no memory or the text contains a zero byte, which would cut it off. */

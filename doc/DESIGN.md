@@ -113,7 +113,7 @@ moment. It is never published.
 
 ### 3.1 Results
 
-Package `io.github.tigrino.bok.core`. The parsers never throw. Unknown fields are ignored.
+Package `net.tigr.bok.core`. The parsers never throw. Unknown fields are ignored.
 
 ```kotlin
 data class Prefix(val address: String, val length: Int) {
@@ -188,7 +188,7 @@ what the user has seen and confirmed at the import: expiry of the certificate, w
 carries all traffic, its routes as returned by `tunRoutes`, and its DNS servers.
 
 ```kotlin
-package io.github.tigrino.bok.data
+package net.tigr.bok.data
 class Network(val id: String, val name: String, val config: String, val keys: String,
     val pki: String?, val notAfter: String, val allTraffic: Boolean, val routes: List<String>,
     val dnsServers: List<String>, val excludedApps: Set<String> = emptySet()) {
@@ -295,7 +295,7 @@ meanwhile, creating the foreground service or the tun device fails. The error sa
 | Metered | like the network below |
 
 ```kotlin
-package io.github.tigrino.bok.core
+package net.tigr.bok.core
 fun isFullTunnel(routes: List<Prefix>): Boolean
 fun isFullTunnel(result: CheckResult.Valid): Boolean
 fun tunRoutes(networks: List<Prefix>, routes: List<Prefix>): List<Prefix>
@@ -388,7 +388,7 @@ count as a crash. A wish from before a restart of the device is not valid any mo
 uses `activeId` instead.
 
 ```kotlin
-package io.github.tigrino.bok.data
+package net.tigr.bok.data
 class Wish(context: Context) {
     val id: String?
     fun set(id: String, owner: String = "", command: Long = 0)   // throws IOException
@@ -416,7 +416,7 @@ visible. Otherwise they would show "Off" while the VPN runs.
 ## 7. What the user is told
 
 ```kotlin
-package io.github.tigrino.bok.core
+package net.tigr.bok.core
 enum class Health { OFF, CONNECTING, CONNECTED, NO_NETWORK, WRONG_CLOCK, NO_LIGHTHOUSE }
 class HealthTracker { fun update(status: NodeStatus, network: Long?, now: Long): Health }
 ```

@@ -28,7 +28,7 @@ import sys
 import time
 import xml.etree.ElementTree as ElementTree
 
-APP = "io.github.tigrino.bok"
+APP = "net.tigr.bok"
 VPN = APP + ":vpn"
 CHECK = APP + ":check"
 DUMP = "/data/local/tmp/bok-test-screen.xml"
