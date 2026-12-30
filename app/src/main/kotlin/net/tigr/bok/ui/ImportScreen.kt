@@ -150,9 +150,9 @@ fun Confirmation(text: String, checked: Boolean, change: (Boolean) -> Unit) =
         Text(text)
     }
 
-/** Returns a function that lets the user choose a file, and gives its text to [change]. */
+/** Returns a function that lets the user choose a file, and gives its text to [change]. [noApp] is the text if that is not possible. */
 @Composable
-fun rememberTextFile(change: (String) -> Unit): () -> Unit {
+fun rememberTextFile(@StringRes noApp: Int, change: (String) -> Unit): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val currentChange by rememberUpdatedState(change)
@@ -175,7 +175,7 @@ fun rememberTextFile(change: (String) -> Unit): () -> Unit {
         try {
             open.launch("*/*")
         } catch (e: ActivityNotFoundException) {
-            Toast.makeText(context, R.string.no_file_app, Toast.LENGTH_LONG).show()
+            Toast.makeText(context, noApp, Toast.LENGTH_LONG).show()
         }
     }
 }
@@ -183,7 +183,7 @@ fun rememberTextFile(change: (String) -> Unit): () -> Unit {
 /** A text that can be pasted or read from a file. */
 @Composable
 fun FileField(@StringRes label: Int, value: String, secret: Boolean = false, change: (String) -> Unit) {
-    val pick = rememberTextFile(change)
+    val pick = rememberTextFile(R.string.no_file_app, change)
     OutlinedTextField(
         value, change, Modifier.fillMaxWidth(),
         label = { Text(stringResource(label)) },

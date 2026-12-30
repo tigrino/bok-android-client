@@ -81,6 +81,7 @@ fun InviteScreen(model: MainViewModel, connect: (String) -> Unit, home: () -> Un
     val context = LocalContext.current
     val inviting = model.inviting
     val done = inviting.done
+    LaunchedEffect(Unit) { inviting.enter() }
     val updated = stringResource(R.string.invitation_updated, done?.name.orEmpty())
     LaunchedEffect(done) {
         if (done == null) return@LaunchedEffect
@@ -103,20 +104,25 @@ private fun ScanFields(inviting: Inviting) {
     fun isAllowed() = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     val hasCamera = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
     var allowed by remember { mutableStateOf(isAllowed()) }
-    var asked by remember { mutableStateOf(false) }
     var broken by remember { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         allowed = it
-        asked = true
+        inviting.cameraAsked = true
     }
-    LaunchedEffect(Unit) { if (hasCamera && !allowed) ask.launch(Manifest.permission.CAMERA) }
-    // The user can come back from Android's settings.
+    LaunchedEffect(Unit) { if (hasCamera && !allowed && !inviting.cameraAsked) ask.launch(Manifest.permission.CAMERA) }
+    // The user can come back from Android's settings, or from an app that has used the camera.
     LifecycleResumeEffect(Unit) {
         allowed = isAllowed()
+        broken = false
         onPauseOrDispose { }
     }
     when {
-        !hasCamera || broken -> Text(stringResource(R.string.camera_missing))
+        !hasCamera -> Text(stringResource(R.string.camera_missing))
+        broken -> {
+            Text(stringResource(R.string.camera_missing))
+            Button({ broken = false }) { Text(stringResource(R.string.try_again)) }
+        }
+        allowed && !inviting.scanning -> Unit
         allowed -> {
             Text(stringResource(R.string.scan_hint))
             // Visible as a whole, also in landscape.
@@ -126,7 +132,7 @@ private fun ScanFields(inviting: Inviting) {
                 inviting::scanned,
             ) { broken = true }
         }
-        asked -> {
+        inviting.cameraAsked -> {
             Text(stringResource(R.string.camera_refused))
             Button({
                 // Android does not ask again after a second refusal.
@@ -148,7 +154,11 @@ private fun ScanFields(inviting: Inviting) {
     }
     if (inviting.busy) Announced(R.string.checking)
     inviting.error?.let { ErrorText(it) }
-    OutlinedButton(rememberTextFile(inviting::readFile), enabled = !inviting.busy) { Text(stringResource(R.string.open_invitation_file)) }
+    if (hasCamera && allowed && !broken && !inviting.scanning && !inviting.busy) {
+        Button({ inviting.scanAgain() }) { Text(stringResource(R.string.scan_again)) }
+    }
+    val chooseFile = rememberTextFile(R.string.no_file_app_invitation, inviting::readFile)
+    OutlinedButton({ inviting.stopScanning(); chooseFile() }, enabled = !inviting.busy) { Text(stringResource(R.string.open_invitation_file)) }
     Text(stringResource(R.string.invitation_origin), style = MaterialTheme.typography.bodySmall)
 }
 
@@ -166,6 +176,7 @@ private fun PasswordFields(inviting: Inviting) {
         ),
     )
     if (inviting.password.any { it.code > 127 }) ErrorText(stringResource(R.string.code_letters))
+    Text(stringResource(R.string.invitation_password_origin), style = MaterialTheme.typography.bodySmall)
     inviting.error?.let { ErrorText(it) }
     Button({ inviting.open() }, enabled = inviting.password.isNotBlank() && !inviting.busy) {
         Text(stringResource(if (inviting.busy) R.string.checking else R.string.continue_))
@@ -192,7 +203,8 @@ private fun ResultFields(inviting: Inviting) {
     }
     CheckedResult(checked, confirm = false)
     if (checked.result !is CheckResult.Valid) {
-        OutlinedButton({ inviting.again() }) { Text(stringResource(R.string.scan_again)) }
+        Button({ inviting.checkAgain() }, enabled = !inviting.busy) { Text(stringResource(R.string.check_again)) }
+        OutlinedButton({ inviting.scanAgain() }) { Text(stringResource(R.string.scan_again)) }
         return
     }
     if (inviting.known.isNotEmpty()) {
@@ -204,10 +216,15 @@ private fun ResultFields(inviting: Inviting) {
             Option(stringResource(R.string.invitation_add), target != null && update == null) { inviting.choose(Inviting.Target(null)) }
         }
     }
-    if (target != null && update == null && inviting.askName) OutlinedTextField(
-        inviting.name, { inviting.name = it }, Modifier.fillMaxWidth(),
-        label = { Text(stringResource(R.string.field_network_name)) }, singleLine = true,
-    )
+    if (inviting.incomparable) Text(stringResource(R.string.invitation_incomparable))
+    if (target != null && update == null && inviting.askName) {
+        inviting.takenName?.let { ErrorText(stringResource(R.string.invitation_same_name, it)) }
+        OutlinedTextField(
+            inviting.name, { inviting.name = it }, Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.field_network_name)) }, singleLine = true,
+        )
+        if (inviting.name.isNotBlank() && inviting.inUse(inviting.name)) ErrorText(stringResource(R.string.name_in_use))
+    }
     val result = checked.result
     if (inviting.otherDevice && update != null) {
         val unknown = stringResource(R.string.unknown)
@@ -223,6 +240,8 @@ private fun ResultFields(inviting: Inviting) {
     if (inviting.otherDevice || inviting.older) {
         Confirmation(stringResource(R.string.invitation_replace_anyway), inviting.replaceConfirmed) { inviting.replaceConfirmed = it }
     }
+    if (target != null) inviting.disconnected?.let { Text(stringResource(R.string.invitation_disconnects, it)) }
+    Text(stringResource(R.string.invitation_origin), style = MaterialTheme.typography.bodySmall)
     inviting.error?.let { ErrorText(it) }
     Button({ inviting.join() }, Modifier.fillMaxWidth(), enabled = inviting.complete && !inviting.busy) {
         Text(stringResource(if (update != null) R.string.update else R.string.join))

@@ -89,7 +89,8 @@ class MainActivity : ComponentActivity() {
                 fun back() = when {
                     // Only the reply is discarded, the request stays open.
                     joining.step != null -> joining.discardReply()
-                    place == "invite" && model.inviting.step != Inviting.Step.SCAN -> model.inviting.again()
+                    place == "invite" && model.inviting.saving -> Unit
+                    place == "invite" && model.inviting.step != Inviting.Step.SCAN -> model.inviting.discard()
                     place in setOf("invite", "ask", "import") -> go("join")
                     place.startsWith("apps:") || place.startsWith("renew:") -> go("network:" + place.substringAfter(':'))
                     else -> go("home")

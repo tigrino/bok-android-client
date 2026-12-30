@@ -124,7 +124,8 @@
     <string name="invitation_format">The invitation is damaged or incomplete. Ask your administrator for a new one.</string>
     <string name="invitation_open">This file is not protected with a password, so nobody can tell who made it. Do not use it. Ask your administrator for a new invitation.</string>
     <string name="invitation_signature">The signature is wrong. Do not use this invitation. Call the administrator, on a number that you already have.</string>
-    <string name="invitation_password_hint">This invitation is protected. Your administrator tells you the password by telephone.</string>
+    <string name="invitation_password_hint">This invitation is protected. Type the password that your administrator reads to you.</string>
+    <string name="invitation_password_origin">Call the administrator yourself, on a number that you already have. Never use a password that came with the file, in a message, or from somebody who called you.</string>
     <string name="invitation_password">Password</string>
     <string name="invitation_password_wrong">The password does not fit, or the file is damaged. Compare it with what the administrator reads to you.</string>
     <string name="continue_">Continue</string>
@@ -140,6 +141,12 @@
     <string name="invitation_replace_anyway">Replace the present settings anyway</string>
     <string name="unknown">unknown</string>
     <string name="invitation_updated">%1$s is updated</string>
+    <string name="invitation_same_name">There is already a network with the name %1$s. This is another one. If you did not expect that, ask your administrator. Otherwise give it a name of its own.</string>
+    <string name="name_in_use">Another network has this name.</string>
+    <string name="invitation_incomparable">Some of your networks could not be compared with this invitation. It could belong to one of them.</string>
+    <string name="invitation_disconnects">%1$s will be disconnected.</string>
+    <string name="no_file_app_invitation">There is no app to choose files.</string>
+    <string name="try_again">Try again</string>
     <string name="scan_again">Scan again</string>
     <string name="join">Join</string>
     <string name="update">Update</string>

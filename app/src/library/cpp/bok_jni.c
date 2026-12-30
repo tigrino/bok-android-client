@@ -142,10 +142,8 @@ NATIVE(jbyteArray, inviteOpen)(JNIEnv *env, jclass class, jbyteArray invitation,
     jbyteArray answer;
     if (!copy(env, invitation, &i))
         answer = bytes(env, "{\"code\": \"format\", \"error\": \"invitation: zero byte or not enough memory\"}");
-    else if (!copy(env, password, &p))
-        answer = bytes(env, "{\"code\": \"password_wrong\", \"error\": \"password: zero byte or not enough memory\"}");
-    else if (!copy(env, known_ca, &ca))
-        answer = bytes(env, "{\"code\": \"internal\", \"error\": \"known_ca: zero byte or not enough memory\"}");
+    else if (!copy(env, password, &p) || !copy(env, known_ca, &ca))
+        answer = bytes(env, "{\"code\": \"internal\", \"error\": \"password or known_ca: zero byte or not enough memory\"}");
     else
         answer = result(env, bok_invite_open(i, scanned == JNI_TRUE, p, ca));
     free(i);

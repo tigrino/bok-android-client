@@ -45,6 +45,20 @@ class Inviting(
 
     var step by mutableStateOf(Step.SCAN)
         private set
+
+    /**
+     * Whether the camera is wanted. It stops as soon as a text was read, and starts again only when the user asks for
+     * it: the same code is mostly still in view, and would replace the message about it at once.
+     */
+    var scanning by mutableStateOf(false)
+        private set
+
+    /** The user has answered the question for the camera. Android never asks again after a second refusal. */
+    var cameraAsked by mutableStateOf(false)
+
+    /** Something is being stored, which cannot be stopped any more. */
+    var saving by mutableStateOf(false)
+        private set
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -60,6 +74,10 @@ class Inviting(
     var known by mutableStateOf<List<Known>>(emptyList())
         private set
 
+    /** Some stored networks could not be compared with the invitation, which could belong to one of them. */
+    var incomparable by mutableStateOf(false)
+        private set
+
     /** Null as long as the user has to choose. */
     var target by mutableStateOf<Target?>(null)
         private set
@@ -69,6 +87,10 @@ class Inviting(
 
     /** Only asked for if the invitation has no name for the network, or one that is in use. */
     var askName by mutableStateOf(false)
+        private set
+
+    /** The name in the invitation if another network has it. */
+    var takenName by mutableStateOf<String?>(null)
         private set
     var name by mutableStateOf("")
     var done by mutableStateOf<Done?>(null)
@@ -81,6 +103,7 @@ class Inviting(
     private val parts = Parts()
     private var invitation = ""
     private var fromCamera = false
+    private var entered = false
     private var task: Job? = null
 
     private fun work(action: suspend CoroutineScope.() -> Unit) {
@@ -94,17 +117,38 @@ class Inviting(
         }
     }
 
+    /** Called when the page appears, also after a rotation. */
+    fun enter() {
+        if (!entered) scanning = true
+        entered = true
+    }
+
     /** Called whenever the user goes to another page. */
     fun leave() {
+        discard()
+        done = null
+        entered = false
+    }
+
+    /** Back to the first page, with the camera off. */
+    fun discard() {
         task?.cancel()
         busy = false
+        saving = false
+        scanning = false
         error = null
-        done = null
         forget()
     }
 
-    /** Back to the scanner. */
-    fun again() = leave()
+    /** While the user chooses a file, and while it is read. A code in view must not get ahead of it. */
+    fun stopScanning() {
+        scanning = false
+    }
+
+    fun scanAgain() {
+        discard()
+        scanning = true
+    }
 
     private fun forget() {
         step = Step.SCAN
@@ -115,15 +159,18 @@ class Inviting(
         opened = null
         checked = null
         known = emptyList()
+        incomparable = false
         target = null
         replaceConfirmed = false
         askName = false
+        takenName = null
         name = ""
     }
 
     /** The camera reports the same code again and again. */
     fun scanned(text: String) {
-        if (busy || step != Step.SCAN || done != null) return
+        // A picture can still arrive after the page was left.
+        if (!scanning || busy) return
         if (Parts.isPart(text)) {
             val whole = parts.add(text)
             if (parts.count > 0) {
@@ -142,10 +189,15 @@ class Inviting(
         }
     }
 
-    fun readFile(text: String) = read(text, scanned = false)
+    fun readFile(text: String) {
+        // The page may have been left while the file was read.
+        if (!entered || saving) return
+        discard()
+        if (OTHER_WORD.containsMatchIn(text)) error = app.getString(R.string.invitation_is_request) else read(text, scanned = false)
+    }
 
     private fun read(text: String, scanned: Boolean) {
-        if (busy) return
+        scanning = false
         forget()
         invitation = text
         fromCamera = scanned
@@ -162,8 +214,10 @@ class Inviting(
         val scanned = fromCamera
         val typed = password.ifBlank { null }
         work {
-            val stored = withContext(Dispatchers.IO) {
-                networks.list().networks.mapNotNull { (networks.load(it.id) as? Loaded.Found)?.network }
+            val (stored, unknown) = withContext(Dispatchers.IO) {
+                val listing = networks.list()
+                val found = listing.networks.mapNotNull { (networks.load(it.id) as? Loaded.Found)?.network }
+                found to (listing.unavailable > 0 || listing.lost > 0 || found.size < listing.networks.size || found.any { it.ca == null })
             }
             // This way a network is found also if its certificate has expired.
             val answer = model.isolated { library ->
@@ -176,7 +230,10 @@ class Inviting(
             val result = answer?.first
             when {
                 result == null -> refuse(app.getString(R.string.library_ended))
-                result is ReplyResult.Opened && !result.known -> accept(result, stored.filter { it.ca in answer.second })
+                result is ReplyResult.Opened && !result.known -> {
+                    incomparable = unknown
+                    accept(result, stored.filter { it.ca in answer.second })
+                }
                 result is ReplyResult.Failed && result.code == "password_needed" -> step = Step.PASSWORD
                 result is ReplyResult.Failed && result.code == "password_wrong" -> {
                     step = Step.PASSWORD
@@ -196,27 +253,47 @@ class Inviting(
     private suspend fun accept(result: ReplyResult.Opened, same: List<Network>) {
         opened = result
         step = Step.RESULT
-        val examined = model.examine(result.config, result.keys, result.pki)
-        val device = (examined.result as? CheckResult.Valid)?.deviceName
         known = same.map {
             // Networks that were stored by an older version. An expired certificate cannot be read any more.
             val read = if (it.deviceName != null && it.addresses != null) null else
                 model.examine(it.config, it.keys, it.pki).result as? CheckResult.Valid
             Known(it.id, it.name, it.deviceName ?: read?.deviceName, it.addresses ?: read?.addresses, it.created)
         }
-        target = when {
-            known.isEmpty() -> Target(null)
-            known.size == 1 -> Target(known.single())
-            else -> known.filter { it.deviceName == device }.singleOrNull()?.let(::Target)
-        }
-        name = result.network.trim()
-        askName = name.isEmpty() || inUse(name)
+        val sent = result.network.trim()
+        takenName = sent.takeIf { inUse(it) }
+        askName = sent.isEmpty() || takenName != null
+        // The user has to find another name, and sees that this is another network.
+        name = if (takenName == null) sent else ""
+        check(result)
+    }
+
+    private suspend fun check(result: ReplyResult.Opened) {
+        checked = null
+        val examined = model.examine(result.config, result.keys, result.pki)
+        val device = (examined.result as? CheckResult.Valid)?.deviceName
+        choose(
+            when {
+                known.isEmpty() -> Target(null)
+                known.size == 1 -> Target(known.single())
+                else -> known.filter { it.deviceName == device }.singleOrNull()?.let(::Target)
+            }
+        )
         checked = examined
     }
 
-    private fun inUse(name: String) = model.listing?.networks.orEmpty().any { it.name == name }
+    /** For example after the clock was set. */
+    fun checkAgain() {
+        val result = opened ?: return
+        work { check(result) }
+    }
 
-    fun choose(next: Target) {
+    fun inUse(name: String) = model.listing?.networks.orEmpty().any { it.name.equals(name.trim(), ignoreCase = true) }
+
+    /** The name of the network that a new one replaces as the VPN of this device. */
+    val disconnected: String?
+        get() = model.connection.id?.takeIf { target?.network == null }?.let { id -> model.listing?.networks?.find { it.id == id }?.name }
+
+    fun choose(next: Target?) {
         target = next
         replaceConfirmed = false
     }
@@ -240,7 +317,7 @@ class Inviting(
         }
 
     val complete: Boolean
-        get() = checked?.takeover != null && target.let { it != null && (it.network != null || name.isNotBlank()) } &&
+        get() = checked?.takeover != null && target.let { it != null && (it.network != null || name.isNotBlank() && !inUse(name)) } &&
             (replaceConfirmed || !older && !otherDevice)
 
     /** The page says what the network takes over, right above the button that calls this. */
@@ -252,11 +329,14 @@ class Inviting(
         result.trafficConfirmed = true
         result.dnsConfirmed = true
         val newName = name.trim()
+        if (busy) return
+        saving = true
         work {
             val id = into.network?.id ?: NetworkStore.newId()
             val failure = withContext(NonCancellable) {
                 model.attempt { put(id, into.network != null, newName, from, result) }.also { if (it == null) model.reload().join() }
             }
+            saving = false
             ensureActive()
             if (failure == null) {
                 forget()

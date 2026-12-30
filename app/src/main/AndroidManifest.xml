@@ -12,6 +12,12 @@
     <uses-feature
         android:name="android.hardware.camera.any"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
     <!-- Keeps windows of other apps from covering the codes. Android asks nobody for it. -->
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
 
@@ -64,7 +70,7 @@
             android:exported="false"
             android:process=":vpn" />
 
-        <!-- Checks imports, creates requests, opens replies. Isolated: no permissions, no network, no
+        <!-- Checks imports, creates requests, opens replies and invitations. Isolated: no permissions, no network, no
              files of the app. -->
         <service
             android:name=".vpn.CheckService"

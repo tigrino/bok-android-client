@@ -72,6 +72,9 @@ private class QrCamera(
     /** The size of the picture as the view shows it, before it is stretched to the view. */
     @Volatile
     private var shown: Size? = null
+
+    /** The rotation for which the view was set up, -1 if it has to be done again. */
+    @Volatile
     private var shownRotation = -1
 
     init {
@@ -125,17 +128,20 @@ private class QrCamera(
     private fun open(texture: SurfaceTexture) {
         if (closed || device != null) return
         try {
-            val cameras = manager.cameraIdList.associateWith(manager::getCameraCharacteristics)
-            val (id, camera) = cameras.entries.firstOrNull {
-                it.value[CameraCharacteristics.LENS_FACING] == CameraMetadata.LENS_FACING_BACK
-            } ?: cameras.entries.firstOrNull() ?: return fail()
-            val size = pictureSize(camera) ?: return fail()
+            // One that cannot be read must not hide the others.
+            val cameras = manager.cameraIdList.mapNotNull { id ->
+                val sizes = properties(id)?.let(::pictureSizes).orEmpty()
+                if (sizes.isEmpty()) null else Triple(id, properties(id) ?: return@mapNotNull null, sizes)
+            }
+            val (id, camera, sizes) = cameras.firstOrNull {
+                it.second[CameraCharacteristics.LENS_FACING] == CameraMetadata.LENS_FACING_BACK
+            } ?: cameras.firstOrNull() ?: return fail()
             manager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(opened: CameraDevice) {
                     device = opened
                     if (closed) return opened.close()
                     try {
-                        start(opened, camera, size, texture)
+                        start(opened, camera, sizes, texture)
                     } catch (e: CameraAccessException) {
                         fail()
                     } catch (e: RuntimeException) {
@@ -159,15 +165,31 @@ private class QrCamera(
         }
     }
 
+    private fun properties(id: String): CameraCharacteristics? = try {
+        manager.getCameraCharacteristics(id)
+    } catch (e: CameraAccessException) {
+        null
+    } catch (e: RuntimeException) {
+        null
+    }
+
+    /** Uses the first one of [sizes], and the next one if the camera refuses it. */
     @Suppress("DEPRECATION") // The replacement needs Android 9.
-    private fun start(camera: CameraDevice, properties: CameraCharacteristics, size: Size, texture: SurfaceTexture) {
+    private fun start(camera: CameraDevice, properties: CameraCharacteristics, sizes: List<Size>, texture: SurfaceTexture) {
+        val size = sizes.first()
         val turned = (properties[CameraCharacteristics.SENSOR_ORIENTATION] ?: 0) % 180 != 0
         shown = if (turned) Size(size.height, size.width) else size
+        shownRotation = -1
         texture.setDefaultBufferSize(size.width, size.height)
         val preview = Surface(texture).also { surface = it }
         val pictures = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2).also { reader = it }
         pictures.setOnImageAvailableListener({ source ->
-            val text = source.acquireLatestImage()?.use(::readQrCode)
+            val text = try {
+                source.acquireLatestImage()?.use(::readQrCode)
+            } catch (e: RuntimeException) {
+                // Whatever a picture does to the decoder, it must not end the app.
+                null
+            }
             if (text != null) main.post { if (!closed) found(text) }
         }, handler)
         val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
@@ -185,23 +207,40 @@ private class QrCamera(
                     session.setRepeatingRequest(request, null, handler)
                 } catch (e: CameraAccessException) {
                     fail()
-                } catch (e: IllegalStateException) {
+                } catch (e: RuntimeException) {
                     fail()
                 }
             }
 
-            override fun onConfigureFailed(session: CameraCaptureSession) = fail()
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                if (closed) return
+                reader?.close()
+                surface?.release()
+                if (sizes.size == 1) return fail()
+                try {
+                    start(camera, properties, sizes.drop(1), texture)
+                } catch (e: CameraAccessException) {
+                    fail()
+                } catch (e: RuntimeException) {
+                    fail()
+                }
+            }
         }, handler)
     }
 }
 
-/** A code with many modules needs many pixels. Every camera can deliver up to 1080 lines twice at once. */
-private fun pictureSize(camera: CameraCharacteristics): Size? {
-    val map = camera[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP] ?: return null
+/**
+ * The sizes to try, the best one first. A code with many modules needs many pixels, but some simple cameras cannot
+ * deliver large pictures twice at once.
+ */
+private fun pictureSizes(camera: CameraCharacteristics): List<Size> {
+    val map = camera[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP] ?: return emptyList()
     val preview = map.getOutputSizes(SurfaceTexture::class.java).orEmpty().toSet()
     val sizes = map.getOutputSizes(ImageFormat.YUV_420_888).orEmpty().filter { it in preview }
-    return sizes.filter { it.width <= 1920 && it.height <= 1080 }.maxWithOrNull(compareBy({ it.height }, { it.width }))
-        ?: sizes.minByOrNull { it.width * it.height }
+    val best = listOf(1080, 720, 480).mapNotNull { lines ->
+        sizes.filter { it.width <= 1920 && it.height <= lines }.maxWithOrNull(compareBy({ it.height }, { it.width }))
+    }
+    return best.distinct().ifEmpty { listOfNotNull(sizes.minByOrNull { it.width * it.height }) }
 }
 
 /** Reads the square in the middle, which is what the user sees. */

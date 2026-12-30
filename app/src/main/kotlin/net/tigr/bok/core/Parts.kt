@@ -17,13 +17,13 @@ class Parts {
         val (newId, index, count, text) = FORM.matchEntire(part.trim())?.destructured ?: return null
         val i = index.toInt()
         val n = count.toInt()
-        if (i !in 1..n || n > MAX_PARTS) return null
+        if (i > n || n > MAX_PARTS) return null
         // The administrator shows another invitation.
         if (newId != id || n != texts.size) {
             id = newId
             texts = arrayOfNulls(n)
         }
-        texts[i - 1] = text
+        if (texts[i - 1] == null) texts[i - 1] = text
         return if (found == n) texts.joinToString("") else null
     }
 
@@ -34,7 +34,7 @@ class Parts {
 
     companion object {
         private const val MAX_PARTS = 64
-        private val FORM = Regex("bokpart1:([0-9A-Za-z]{4}):([0-9]{1,2})/([0-9]{1,2}):([0-9A-Za-z_:-]{1,1000})")
+        private val FORM = Regex("bokpart1:([0-9A-Za-z]{4}):([1-9][0-9]?)/([1-9][0-9]?):([0-9A-Za-z_:-]{1,1000})")
 
         fun isPart(text: String) = text.trimStart().startsWith("bokpart")
     }

@@ -51,7 +51,7 @@ accessibility service that the user has switched on. Section 12 lists the remain
 | `vpn.UpdateReceiver` | main | Restarts the VPN after an update of the app (section 6) |
 | `vpn.BokVpnService` | `:vpn` | Android's `VpnService`, runs the node |
 | `vpn.ControlService` | `:vpn` | Status for the screens, AIDL interface `IControl` |
-| `vpn.CheckService` | `:check`, isolated | Checks an import, creates requests and opens replies, AIDL interface `ICheck` |
+| `vpn.CheckService` | `:check`, isolated | Checks an import, creates requests, opens replies and invitations, AIDL interface `ICheck` |
 
 Only `:vpn` and `:check` load the library. A crash of the library ends the process it happens in
 and nothing else. `:check` is an isolated process: it has no permissions, no access to the files of
@@ -78,6 +78,7 @@ interface BokCore {
     fun status(): String
     fun enrollRequest(name: String): String                                     // section 9.1
     fun enrollOpen(state: String, reply: String, knownCa: String?): String      // section 9.1
+    fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?): String    // section 9.7
 }
 ```
 
@@ -89,7 +90,7 @@ duplicate of `logFd`, which stays with the caller.
 `bok_reload` is not used: a stored network is never edited, new keys or certificates come as a new
 import or by section 9. The functions for creating keys are not needed, because a request creates them.
 
-`version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1}`. If the number of the interface is not 1, every check and every start is
+`version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1}`. If the number of the interface is not 1, every check and every start is
 refused with a message that names the wrong version.
 
 ```kotlin
@@ -573,7 +574,7 @@ class RequestStore(context: Context) {
   network. For networks it remains the id alone.
 - The key is created only if neither a network nor a request is stored. `KeyMissingException` and the
   removal of unreadable files cover both kinds.
-- `Network` gets four fields, null if they are missing in a stored file: `created`, the time in the reply,
+- `Network` gets these fields, null if they are missing in a stored file: `created`, the time in the reply,
   `renewedBy`, the `check` of the request it comes from, both null after an import, and `deviceName`, the name in the
   certificate. An expired certificate cannot be read any more, and the name is needed to renew it. `addresses` are the VPN
   addresses in the certificate, for the comparison in section 9.7.
@@ -686,7 +687,12 @@ Android's camera interface directly. It needs no service of Google and no other 
 - It asks for the camera when the page is opened. If the user refuses, the page says what the camera is needed for, and
   offers to ask again or Android's settings. Without a usable camera it says so. Opening a file always remains possible.
 - It shows and reads the square in the middle of a picture with up to 1080 lines. No picture is stored.
-- The camera is closed when the page is left, when the app goes into the background, and as soon as an invitation was read.
+- The camera is closed when the page is left, when the app goes into the background, and as soon as a text was read that looks like an
+  invitation. **It starts again only when the user taps *Scan again*.** The same code is mostly still in view, and would
+  replace a message about it at once.
+- If the camera cannot be used, for example because another app has it, *Try again* is offered. It is also tried again whenever the
+  app comes back to the front.
+- If the camera refuses pictures with 1080 lines, 720 and 480 are tried. No picture can end the app, whatever it does to the decoder.
 - Reading replies to a request with the camera is a possible later step.
 
 ### 9.7 Invitations
@@ -707,37 +713,48 @@ invitation. Otherwise an attacker could replace a protected file by an open one.
 clipboard, from links or shared by other apps.
 
 **Sequence of codes.** An invitation can be a single QR code or a sequence of small ones, because a camera held in the hand can hardly read a large
-one. A part is `bokpart1:ID:I/N:TEXT`, with 4 letters or digits as `ID`, `1 <= I <= N <= 64`, and 1 to 1000
-characters of text. `Parts.add` takes them in any order and repeatedly, and returns the whole text when all `N` are there. A part with
-another `ID` or `N` begins again. Everything else is ignored. The page shows how many parts were found.
+one. A part is `bokpart1:ID:I/N:TEXT`, with 4 letters or digits as `ID`, `1 <= I <= N <= 64` without leading zeros, and 1 to 1000
+characters of text: letters, digits, `-`, `_` and `:`, which is everything an invitation consists of. `Parts.add` takes them in any order and repeatedly, and returns the whole text when all `N` are there. A repeated part is ignored. A part with
+another `ID` or `N` begins again. Malformed parts are ignored. If none has
+been accepted yet, the page says that app and administrator use different versions. The page shows how many parts were found.
 
 | Step | What happens |
 |---|---|
-| 1. Scan | A code that is no invitation gives a message, one for requests and replies and one for all others, and scanning goes on |
-| 2. Password | Only for a protected file. It can be corrected as often as necessary |
+| 1. Scan | A code that is no invitation gives a message, one for requests and replies and one for all others, and scanning goes on. A file with a request or reply gives the same message. The camera is off while the user chooses a file and while it is read |
+| 2. Password | Only for a protected invitation. It can be corrected as often as necessary. It is the only proof of the origin of a file, so the page says: "Call the administrator yourself, on a number that you already have. Never use a password that came with the file, in a message, or from somebody who called you." |
 | 3. Known network | The invitation is opened again with the CA certificates of each stored network as `knownCa`. The networks for which `known` is true are those it can update. This also works after their certificates have expired |
-| 4. Check | `check` in `:check`, as for a reply. What an import refuses is refused here |
+| 4. Check | `check` in `:check`, as for a reply. What an import refuses is refused here. *Check again* and *Scan again* are offered then |
 | 5. Page | "Join NAME?" or "Update NAME?" with everything of section 8.1. All traffic and DNS servers are statements above the button, not check boxes: the button is the confirmation |
 | 6. Join | A new network is stored and connected at once, after Android's questions. An update keeps id, name and the apps outside the VPN, replaces everything else, and is connected again if it was connected |
 
 - **Choice.** If the network is known, the user can update it or add another one. The update is preselected if exactly one network fits, or
   exactly one of them has the device name of the invitation. Otherwise the user has to choose.
-- **Name.** The name of a new network is that in the invitation. The page asks for one only if it is missing or in use.
+- **Name.** The name of a new network is that in the invitation. If it is missing or in use, the page asks for one, and the field is empty. If it is in
+  use, the page also says that this is another network than the one with this name. A name in use is not accepted, without regard to upper and lower case.
+- **Networks that cannot be compared**, because they cannot be read at the moment or not any more, or because their CA is only in the imported
+  configuration: the page says that the invitation could belong to one of them.
+- If another network is connected and a new one is joined, the page says that the other one will be disconnected.
+- The page repeats above the button that an invitation must come directly from the administrator.
 - **Time.** If the stored `created` is later than that of the invitation, the page shows both times.
 - **Other device.** If device name or addresses in the certificate differ from those of the stored network, or the stored ones
   cannot be read any more, the page shows both. Every member of the network could pass on an invitation of their own, and
   would then know the key of this device.
 - In both cases the button works only after a check box, *Replace the present settings anyway*. Another choice of the network
   clears it.
-- If the text of joined parts is refused, the collection begins again.
+- If the text of joined parts is refused, the parts are discarded, and *Scan again* begins a new collection.
 - The invitation, its password and its parts exist only in memory. They are discarded when the page is left, by *Back*, and after storing.
-  An error of the library leads back to the scanner, except for the password.
+  *Back* has no effect while the network is being stored. An error of the library leads back to the first page with the message, except for the password.
+- Changing to another app, the screen lock and a rotation keep an opened invitation, as for a reply (section 9.4). If Android ends the
+  process, it is gone.
+- A file of more than 64 KiB is refused before the library is called. A zero byte in an invitation gives `format`.
+- After *Join* and *Update* the home screen appears.
 - `renewedBy` is null after an invitation. An open request for the same network stays open.
 
 | Code | What the page says |
 |---|---|
 | `format` | The invitation is damaged or incomplete |
 | `version` | App and administrator use different versions |
+| `password_needed` | No error: the page asks for the password. The app never passes an empty one |
 | `not_encrypted` | The file is not protected, do not use it, ask for a new invitation |
 | `password_wrong` | The password does not fit, or the file is damaged |
 | `other_ca` | The signature is wrong. Do not use this invitation, call the administrator |
