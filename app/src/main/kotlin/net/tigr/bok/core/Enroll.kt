@@ -21,7 +21,7 @@ sealed interface RequestResult {
     }
 }
 
-/** Answer of [BokCore.enrollOpen]. */
+/** Answer of [BokCore.enrollOpen] and [BokCore.inviteOpen]. */
 sealed interface ReplyResult {
     /**
      * If [known] is false, nothing here can be trusted before the user has compared [caCheck].
@@ -44,7 +44,13 @@ sealed interface ReplyResult {
     companion object {
         private val CODES = setOf("format", "version", "other_device", "other_ca", "ca", "internal")
 
-        fun parse(text: String): ReplyResult = read<ReplyResult>(text, CODES, { code, error -> Failed(code, error) }) { o ->
+        private val INVITATION_CODES =
+            setOf("format", "version", "not_encrypted", "password_needed", "password_wrong", "other_ca", "ca", "internal")
+
+        fun parse(text: String): ReplyResult = parse(text, CODES)
+        fun parseInvitation(text: String): ReplyResult = parse(text, INVITATION_CODES)
+
+        private fun parse(text: String, codes: Set<String>): ReplyResult = read<ReplyResult>(text, codes, { code, error -> Failed(code, error) }) { o ->
             Opened(
                 network = clean(o.text("network")),
                 caCheck = o.filled("ca_check"),

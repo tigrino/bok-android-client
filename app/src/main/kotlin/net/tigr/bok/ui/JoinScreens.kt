@@ -62,7 +62,7 @@ import net.tigr.bok.core.sameCheck
 import net.tigr.bok.data.Request
 
 @Composable
-private fun FormPage(title: String, back: () -> Unit, content: @Composable ColumnScope.() -> Unit) = Page(title, back) { inner ->
+fun FormPage(title: String, back: () -> Unit, content: @Composable ColumnScope.() -> Unit) = Page(title, back) { inner ->
     Column(
         Modifier.fillMaxSize().padding(inner).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
         Arrangement.spacedBy(12.dp), content = content,
@@ -281,7 +281,7 @@ private fun ReplyResultFields(model: MainViewModel, request: Request) {
 
 /** A screen reader reads it when the step begins. */
 @Composable
-private fun Announced(@StringRes text: Int) =
+fun Announced(@StringRes text: Int) =
     Text(stringResource(text), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
 
 @Composable

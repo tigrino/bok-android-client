@@ -94,6 +94,8 @@ JOIN = "Join a network"
 RENEW = "Renew certificate"
 DEVICE_NAME = "Name for this device"
 CREATE = "Create request"
+ASK = "Create a request"
+IMPORT = "Import configuration files"
 DEVICE_CODE = "Code of your device"
 NETWORK_CODE = "Code of the network"
 OPEN_REPLY = "Open reply"
@@ -513,7 +515,7 @@ class App:
     # Import page
 
     def open_import(self, screen):
-        self.device.tap(screen.button("Import network"))
+        self.choose(screen, IMPORT)
         return self.device.wait_screen(lambda s: s.has(CONFIG), 10, "the import page is shown")
 
     def fill(self, values):
@@ -603,7 +605,7 @@ class App:
             screen = self.device.wait_screen(lambda s: s.usable("Save"), 5, "Save after all confirmations")
         before = self.files()
         self.device.tap(screen.button("Save"))
-        self.device.wait_screen(lambda s: s.has(net.name) and s.button("Import network")
+        self.device.wait_screen(lambda s: s.has(net.name) and s.button(JOIN)
                                 and not s.has(CONFIG), 10, "the new network is on the home screen")
         new = [f for f in self.files() - before if re.search(r"[0-9a-f]{8}-[0-9a-f-]{27}", f)]
         check(len(new) == 1, "the import created %d network files" % len(new))
@@ -654,8 +656,13 @@ class App:
     def digest(self, file):
         return self.device.as_app("md5sum " + shlex.quote(file))
 
-    def open_join(self, screen):
+    def choose(self, screen, way):
+        """From the home screen to one of the ways to join."""
         self.device.tap(screen.button(JOIN))
+        self.device.tap(self.device.wait_screen(lambda s: s.button(way), 10, "the ways to join are shown").button(way))
+
+    def open_join(self, screen):
+        self.choose(screen, ASK)
         return self.device.wait_screen(lambda s: s.has(DEVICE_NAME), 10, "the page asks for a name for the device")
 
     def create_request(self, name=None):
@@ -860,7 +867,7 @@ class App:
 
     def back(self, screen):
         self.device.tap(screen.button("Back"))
-        return self.home()
+        return self.leave()
 
     def error_is_shown(self, text):
         """The reason of an end is on the home screen and in a notification that can be dismissed."""
@@ -877,7 +884,7 @@ def plain(text):
 
 
 def on_home(screen):
-    return bool(screen.button("Import network")) and not screen.has(CONFIG)
+    return bool(screen.button(JOIN)) and not screen.has(CONFIG)
 
 
 def file_id(path):
@@ -953,8 +960,7 @@ def test_screenshots(app):
         raise Skip("a screenshot of the home screen is blank as well, so there is nothing to compare")
     screen = app.open_import(screen)
     wait_until(device.picture_is_blank, 3, "the screenshot of the import page is blank")
-    device.tap(screen.button("Back"))
-    app.home()
+    app.back(screen)
     wait_until(lambda: not device.picture_is_blank(), 3, "the home screen can be photographed again")
 
 
@@ -1260,8 +1266,7 @@ def test_discard(app):
     device = app.device
     app.open_import(app.with_networks())
     screen = app.fill({NAME: ["net-discard"]})
-    device.tap(screen.button("Back"))
-    screen = app.open_import(app.home())
+    screen = app.open_import(app.back(screen))
     check(not screen.has("net-discard"), "the input is still there")
 
 
@@ -1874,7 +1879,7 @@ def test_request_questions(app):
 
     def ask_to_replace():
         """Returns whether the question came already before the name."""
-        device.tap(app.leave().button(JOIN))
+        app.choose(app.leave(), ASK)
         screen = device.wait_screen(lambda s: s.button("Replace") or s.has(DEVICE_NAME), 10, "the page or a question")
         if screen.button("Replace"):
             return True

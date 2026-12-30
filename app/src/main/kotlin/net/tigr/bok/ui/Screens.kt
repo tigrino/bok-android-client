@@ -181,8 +181,7 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, renew: (String) 
                 }
             }
             item {
-                Button({ open("join") }) { Text(stringResource(R.string.join_network)) }
-                Button({ open("import") }) { Text(stringResource(R.string.add_network)) }
+                Button({ open("join") }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.join_network)) }
             }
         }
     }

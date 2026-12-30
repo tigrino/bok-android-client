@@ -30,8 +30,19 @@ interface BokCore {
      */
     fun enrollOpen(state: String, reply: String, knownCa: String?): String
 
+    /**
+     * Opens an invitation, which contains the private key of this device. See [ReplyResult]. [knownCa] is
+     * null for a new network. [password] is only needed for an encrypted invitation. [scanned] must be true
+     * only for a text from the camera of this app: anything else could have been replaced on its way, and the
+     * library accepts it only with a password.
+     */
+    fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?): String
+
     companion object {
         const val INTERFACE = 1
+
+        /** The version of the format of invitations. */
+        const val INVITE = 1
 
         /** The version of the formats of requests and replies. */
         const val ENROLL = 1
@@ -49,4 +60,11 @@ fun BokCore.enrollError(): String? {
     interfaceError()?.let { return it }
     val found = enrollOf(version())
     return if (found == BokCore.ENROLL) null else "The library has the version $found for joining instead of ${BokCore.ENROLL}"
+}
+
+/** An error if the library cannot open invitations in the form that this app was written for. */
+fun BokCore.inviteError(): String? {
+    interfaceError()?.let { return it }
+    val found = inviteOf(version())
+    return if (found == BokCore.INVITE) null else "The library has the version $found for invitations instead of ${BokCore.INVITE}"
 }

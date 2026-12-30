@@ -55,7 +55,7 @@ import net.tigr.bok.core.CheckResult
 import net.tigr.bok.title
 
 @Composable
-fun ImportScreen(model: MainViewModel, back: () -> Unit) {
+fun ImportScreen(model: MainViewModel, home: () -> Unit, back: () -> Unit) {
     SecureScreen()
     val form = model.form
     val scroll = rememberScrollState()
@@ -91,7 +91,7 @@ fun ImportScreen(model: MainViewModel, back: () -> Unit) {
             if (checked != null) CheckedResult(checked)
             if (checked?.result is CheckResult.Valid) {
                 Button(
-                    { model.saveImport { error -> if (error == null) back() else saveError = error } },
+                    { model.saveImport { error -> if (error == null) home() else saveError = error } },
                     enabled = checked.confirmed && !model.saving,
                 ) { Text(stringResource(R.string.save)) }
                 saveError?.let { ErrorText(stringResource(it)) }
@@ -100,9 +100,12 @@ fun ImportScreen(model: MainViewModel, back: () -> Unit) {
     }
 }
 
-/** Everything that a configuration takes over, with the statements to confirm, or why it is refused. */
+/**
+ * Everything that a configuration takes over, or why it is refused. With [confirm], the user has to confirm
+ * the most important statements one by one.
+ */
 @Composable
-fun CheckedResult(checked: Checked) {
+fun CheckedResult(checked: Checked, confirm: Boolean = true) {
     val result = when (val r = checked.result) {
         is CheckResult.Invalid -> {
             Text(
@@ -126,11 +129,11 @@ fun CheckedResult(checked: Checked) {
     val allTraffic = takeover.allTraffic
     val servers = takeover.dnsServers
     if (allTraffic) {
-        Confirmation(stringResource(R.string.all_traffic), checked.trafficConfirmed) { checked.trafficConfirmed = it }
+        Statement(confirm, stringResource(R.string.all_traffic), checked.trafficConfirmed) { checked.trafficConfirmed = it }
         Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
     }
     if (servers.isNotEmpty()) {
-        Confirmation(stringResource(R.string.own_dns, servers.joinToString()), checked.dnsConfirmed) { checked.dnsConfirmed = it }
+        Statement(confirm, stringResource(R.string.own_dns, servers.joinToString()), checked.dnsConfirmed) { checked.dnsConfirmed = it }
     }
     DnsWarning(allTraffic && servers.isEmpty(), takeover.dnsOutside)
     val domains = result.dns?.searchDomains.orEmpty()
@@ -138,15 +141,15 @@ fun CheckedResult(checked: Checked) {
 }
 
 @Composable
-private fun Confirmation(text: String, checked: Boolean, change: (Boolean) -> Unit) =
-    Row(Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = change), verticalAlignment = Alignment.CenterVertically) {
+private fun Statement(confirm: Boolean, text: String, checked: Boolean, change: (Boolean) -> Unit) =
+    if (!confirm) Text(text, style = MaterialTheme.typography.titleSmall) else Row(Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = change), verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, null, Modifier.padding(12.dp))
         Text(text)
     }
 
-/** A text that can be pasted or read from a file. */
+/** Returns a function that lets the user choose a file, and gives its text to [change]. */
 @Composable
-fun FileField(@StringRes label: Int, value: String, secret: Boolean = false, change: (String) -> Unit) {
+fun rememberTextFile(change: (String) -> Unit): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val currentChange by rememberUpdatedState(change)
@@ -165,13 +168,19 @@ fun FileField(@StringRes label: Int, value: String, secret: Boolean = false, cha
             if (problem != null) Toast.makeText(context, problem, Toast.LENGTH_LONG).show()
         }
     }
-    val pick = {
+    return {
         try {
             open.launch("*/*")
         } catch (e: ActivityNotFoundException) {
             Toast.makeText(context, R.string.no_file_app, Toast.LENGTH_LONG).show()
         }
     }
+}
+
+/** A text that can be pasted or read from a file. */
+@Composable
+fun FileField(@StringRes label: Int, value: String, secret: Boolean = false, change: (String) -> Unit) {
+    val pick = rememberTextFile(change)
     OutlinedTextField(
         value, change, Modifier.fillMaxWidth(),
         label = { Text(stringResource(label)) },

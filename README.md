@@ -44,7 +44,13 @@ considers, the known gaps and the remaining risks.
 
 ## Joining a network
 
-This is the procedure:
+There are two ways. *Join a network* in the app offers both.
+
+**Scan an invitation** (planned, needs a version of Bok that is not published yet). The administrator creates an invitation on a computer. The
+phone scans it from the screen, the user sees what the network will carry, and joins. The invitation contains the private key of the
+phone, so nobody else may see it. For a phone in another place, it can be a file with a password.
+
+**Create a request.** The private key never leaves the phone:
 
 1. The phone creates its keys and shows a *request*, as a QR code or a text, and a short code.
    The request contains no secrets.

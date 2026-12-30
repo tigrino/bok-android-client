@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.watch() } }
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) darkColors else lightColors) {
-                // home, import, log, join, network:ID, apps:ID, renew:ID or request:ID
+                // home, import, log, join (the choice), invite, ask (a new request), network:ID, apps:ID, renew:ID or request:ID
                 var place by rememberSaveable { mutableStateOf("home") }
                 val joining = model.joining
                 val id = place.substringAfter(':', "")
@@ -83,11 +83,14 @@ class MainActivity : ComponentActivity() {
                 fun go(to: String) {
                     if (place == "import") model.discardImport()
                     joining.leave()
+                    model.inviting.leave()
                     place = to
                 }
                 fun back() = when {
                     // Only the reply is discarded, the request stays open.
                     joining.step != null -> joining.discardReply()
+                    place == "invite" && model.inviting.step != Inviting.Step.SCAN -> model.inviting.again()
+                    place in setOf("invite", "ask", "import") -> go("join")
                     place.startsWith("apps:") || place.startsWith("renew:") -> go("network:" + place.substringAfter(':'))
                     else -> go("home")
                 }
@@ -95,9 +98,11 @@ class MainActivity : ComponentActivity() {
                 fun renew(id: String) = go(if (requested(id)) "request:$id" else "renew:$id")
                 BackHandler(place != "home") { back() }
                 when {
-                    place == "import" -> ImportScreen(model, ::back)
+                    place == "import" -> ImportScreen(model, ::home, ::back)
                     place == "log" -> LogScreen(model, ::back)
-                    place == "join" -> JoinScreen(model, null, {}, { go("request:$it") }, ::back)
+                    place == "join" -> JoinChoiceScreen(::go, ::back)
+                    place == "invite" -> InviteScreen(model, ::connect, ::home, ::back)
+                    place == "ask" -> JoinScreen(model, null, {}, { go("request:$it") }, ::back)
                     place.startsWith("renew:") && network != null ->
                         JoinScreen(model, id, { go("join") }, { go("request:$it") }, ::back)
                     place.startsWith("request:") && (requested(id) || joining.step != null || joining.ready != null) ->

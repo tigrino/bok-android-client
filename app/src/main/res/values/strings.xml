@@ -12,7 +12,7 @@
     <string name="channel_problems">Problems</string>
 
     <string name="networks_empty">No networks yet</string>
-    <string name="networks_empty_hint">Join a network with the help of its administrator, or import the configuration that the administrator gave you.</string>
+    <string name="networks_empty_hint">Ask the administrator of a network for an invitation.</string>
     <plurals name="networks_lost">
         <item quantity="one">%1$d stored network cannot be read any more. Remove it, then join or import it again.</item>
         <item quantity="other">%1$d stored networks cannot be read any more. Remove them, then join or import them again.</item>
@@ -33,7 +33,7 @@
     <string name="renewal_open">Open request to renew %1$s</string>
     <string name="renewal_open_unknown">Open request to renew a network that cannot be used any more</string>
     <string name="request_summary">Name of this device: %1$s, created on %2$s</string>
-    <string name="add_network">Import network</string>
+    <string name="add_network">Import configuration files</string>
     <string name="log">Log</string>
 
     <string name="off">Off</string>
@@ -108,6 +108,37 @@
 
     <string name="join_network">Join a network</string>
     <string name="join_hint">This device creates its own keys and a request. The administrator of the network answers it with a reply. The keys never leave this device.</string>
+    <string name="scan_invitation">Scan an invitation</string>
+    <string name="scan_invitation_hint">Your administrator shows you a QR code or sends you a file. This is the fastest way.</string>
+    <string name="create_a_request">Create a request</string>
+    <string name="create_a_request_hint">This device creates its own keys, and your administrator answers its request. You compare codes by telephone.</string>
+    <string name="scan_hint">Point the camera at the QR code.</string>
+    <string name="scan_progress">Keep pointing at the changing codes: %1$d of %2$d</string>
+    <string name="open_invitation_file">Open a file instead</string>
+    <string name="invitation_origin">Use only an invitation that comes directly from your administrator. Whoever makes it decides where your traffic goes.</string>
+    <string name="camera_missing">The camera cannot be used. You can open an invitation from a file.</string>
+    <string name="camera_refused">Bok needs the camera to scan the QR code. It takes no pictures.</string>
+    <string name="camera_allow">Allow camera</string>
+    <string name="invitation_other_code">This QR code is not an invitation for Bok.</string>
+    <string name="invitation_is_request">This is a request or a reply to one, not an invitation.</string>
+    <string name="invitation_format">The invitation is damaged or incomplete. Ask your administrator for a new one.</string>
+    <string name="invitation_open">This file is not protected with a password, so nobody can tell who made it. Do not use it. Ask your administrator for a new invitation.</string>
+    <string name="invitation_signature">The signature is wrong. Do not use this invitation. Call the administrator, on a number that you already have.</string>
+    <string name="invitation_password_hint">This invitation is protected. Your administrator tells you the password by telephone.</string>
+    <string name="invitation_password">Password</string>
+    <string name="invitation_password_wrong">The password does not fit, or the file is damaged. Compare it with what the administrator reads to you.</string>
+    <string name="continue_">Continue</string>
+    <string name="invitation_join_question">Join %1$s?</string>
+    <string name="invitation_join_unnamed">Join this network?</string>
+    <string name="invitation_update_question">Update %1$s?</string>
+    <string name="invitation_known">You already have this network</string>
+    <string name="invitation_update">Update %1$s</string>
+    <string name="invitation_add">Add as another network</string>
+    <string name="invitation_older">This invitation was made on %1$s. The present settings of the network are newer, they were made on %2$s.</string>
+    <string name="invitation_updated">%1$s is updated</string>
+    <string name="scan_again">Scan again</string>
+    <string name="join">Join</string>
+    <string name="update">Update</string>
     <string name="renew">Renew certificate</string>
     <string name="renew_hint">Also for new network keys or other settings from your administrator.</string>
     <string name="renewal_hint">This device creates new keys and a request. The administrator of the network answers it with a reply. The network can be used as before until then.</string>

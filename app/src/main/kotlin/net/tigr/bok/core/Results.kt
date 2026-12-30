@@ -108,6 +108,9 @@ fun interfaceOf(version: String): Int? = number(version, "interface")
 /** The version of the formats for joining in the answer of [BokCore.version], or null. */
 fun enrollOf(version: String): Int? = number(version, "enroll")
 
+/** The version of the format of invitations in the answer of [BokCore.version], or null. */
+fun inviteOf(version: String): Int? = number(version, "invite")
+
 private fun number(version: String, name: String): Int? = try {
     JSONObject(version).opt(name) as? Int
 } catch (e: JSONException) {

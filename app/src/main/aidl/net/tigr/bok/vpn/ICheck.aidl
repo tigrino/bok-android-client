@@ -6,4 +6,5 @@ interface ICheck {
     String check(String config, String keys, String pki);
     String enrollRequest(String name);
     String enrollOpen(String state, String reply, String knownCa);
+    String inviteOpen(String invitation, boolean scanned, String password, String knownCa);
 }

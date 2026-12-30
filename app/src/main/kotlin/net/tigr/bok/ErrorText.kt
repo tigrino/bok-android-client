@@ -21,6 +21,16 @@ fun ReplyResult.Failed.explain(context: Context, renewal: Boolean): String = whe
     else -> internalError(context, error)
 }
 
+/** Not for the code password_needed, which is no error. */
+fun ReplyResult.Failed.explainInvitation(context: Context): String = when (code) {
+    "format" -> context.getString(R.string.invitation_format)
+    "version" -> context.getString(R.string.reply_version)
+    "not_encrypted" -> context.getString(R.string.invitation_open)
+    "password_wrong" -> context.getString(R.string.invitation_password_wrong)
+    "other_ca" -> context.getString(R.string.invitation_signature)
+    else -> internalError(context, error)
+}
+
 private fun internalError(context: Context, error: String) = context.getString(R.string.error_internal_details, error)
 
 @get:StringRes

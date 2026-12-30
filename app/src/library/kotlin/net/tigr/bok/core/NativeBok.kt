@@ -32,6 +32,11 @@ private object NativeBok : BokCore {
     override fun enrollOpen(state: String, reply: String, knownCa: String?) =
         Native.enrollOpen(state.toByteArray(), reply.toByteArray(), knownCa?.toByteArray()).text().orEmpty()
 
+    // TODO: call the library as soon as it has this function. Until then, inviteError() refuses every
+    // invitation before this is reached.
+    override fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?): String =
+        throw UnsupportedOperationException()
+
     private fun ByteArray?.text() = this?.toString(Charsets.UTF_8)
 }
 

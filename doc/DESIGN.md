@@ -460,12 +460,13 @@ page of the network show a hint for `SOON` and `EXPIRED`.
 
 | Screen | Content |
 |---|---|
-| Home | Networks with switch and state, hints about certificates, last error, open requests, what cannot be read and its removal, join, import, log |
+| Home | Networks with switch and state, hints about certificates, last error, open requests, what cannot be read and its removal, *Join a network*, log |
+| Ways to join | *Scan an invitation* (section 9.7), *Create a request* (9.3), *Import configuration files* (8.1) |
 | Import | Section 8.1 |
 | Network | State, devices with VPN addresses and path (direct, through a relay, or unknown), what the VPN carries (routes, DNS servers, warnings of section 8.1), apps outside the VPN, link to always-on VPN, delete |
 | Apps | All apps with a start screen, to be left out of the VPN. A change applies to the next connection, and the screen says so |
 | Log | The last 64 KiB, newest at the end and visible first, version of the library, share after a warning, empty |
-| Join, request, reply | Section 9 |
+| Request, reply, invitation | Section 9 |
 
 Deleting a connected network disconnects it. A name cannot be changed later. The networks are read again
 whenever the app becomes visible. Every switch and check box has a label for screen readers.
@@ -605,7 +606,7 @@ class RequestStore(context: Context) {
 5. The page mentions that a request sent by mail or messenger shows the provider that Bok is used, and
    that the QR code avoids this.
 
-The home screen shows open requests. "Join a network" is offered there beside the import, *Renew
+The home screen shows open requests. *Join a network* leads to the ways to join, *Renew
 certificate* always on the page of a network, since new network keys and a change of the CA arrive in the same
 way. The hints for `SOON` and `EXPIRED` lead there. If a request is already open, they lead to it.
 
@@ -678,10 +679,62 @@ an action of its own.
 
 ### 9.6 QR codes
 
-The QR code of the request is drawn with ZXing (Apache licence). Reading replies with the camera is a later
-step: it needs a camera library and a permission, and files and pasted texts already cover it. The scanner
-will need a resolution that is sufficient for codes with 177 modules, and a hint if the user scans a request instead
-of a reply.
+The QR code of the request is drawn with ZXing (Apache licence), and the scanner reads with it. The scanner uses
+Android's camera interface directly. It needs no service of Google and no other library.
+
+- It asks for the camera when the page is opened. If the user refuses, the page says what the camera is needed for, and
+  offers to ask again or Android's settings. Without a usable camera it says so. Opening a file always remains possible.
+- It shows and reads the square in the middle of a picture with up to 1080 lines. No picture is stored.
+- The camera is closed when the page is left, when the app goes into the background, and as soon as an invitation was read.
+- Reading replies to a request with the camera is a possible later step.
+
+### 9.7 Invitations
+
+An invitation is the easy way: the computer of the administrator creates everything, including the private key of this
+device, and the user scans it. Whoever sees the QR code or has the file and its password can join as this device. Formats and
+command are described in section 14 of `doc/DESIGN.md` in the Bok repository.
+
+```kotlin
+fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?): String
+```
+
+It runs in `:check` like `enrollOpen` and has the same result, read by `ReplyResult.parseInvitation`. It is refused with the code
+`internal` if `version` does not contain `"invite": 1`.
+
+**`scanned`** is true only for a text from the scanner of the app. A file has it false, and the library then accepts only an encrypted
+invitation. Otherwise an attacker could replace a protected file by an open one. The app does not accept invitations from the
+clipboard, from links or shared by other apps.
+
+**Sequence of codes.** An invitation can be a single QR code or a sequence of small ones, because a camera held in the hand can hardly read a large
+one. A part is `bokpart1:ID:I/N:TEXT`, with 4 letters or digits as `ID`, `1 <= I <= N <= 64`, and 1 to 1000
+characters of text. `Parts.add` takes them in any order and repeatedly, and returns the whole text when all `N` are there. A part with
+another `ID` or `N` begins again. Everything else is ignored. The page shows how many parts were found.
+
+| Step | What happens |
+|---|---|
+| 1. Scan | A code that is no invitation gives a message, one for requests and replies and one for all others, and scanning goes on |
+| 2. Password | Only for a protected file. It can be corrected as often as necessary |
+| 3. Known network | The invitation is opened again with the CA certificates of each stored network as `knownCa`. The networks for which `known` is true are those it can update. This also works after their certificates have expired |
+| 4. Check | `check` in `:check`, as for a reply. What an import refuses is refused here |
+| 5. Page | "Join NAME?" or "Update NAME?" with everything of section 8.1. All traffic and DNS servers are statements above the button, not check boxes: the button is the confirmation |
+| 6. Join | A new network is stored and connected at once, after Android's questions. An update keeps id, name and the apps outside the VPN, replaces everything else, and is connected again if it was connected |
+
+- **Choice.** If the network is known, the user can update it or add another one. The update is preselected if exactly one network fits, or
+  exactly one of them has the device name of the invitation. Otherwise the user has to choose.
+- **Name.** The name of a new network is that in the invitation. The page asks for one only if it is missing or in use.
+- **Time.** If the stored `created` is later than that of the invitation, the page shows both times above the button.
+- The invitation, its password and its parts exist only in memory. They are discarded when the page is left, by *Back*, and after storing.
+  An error of the library leads back to the scanner, except for the password.
+- `renewedBy` is null after an invitation. An open request for the same network stays open.
+
+| Code | What the page says |
+|---|---|
+| `format` | The invitation is damaged or incomplete |
+| `version` | App and administrator use different versions |
+| `not_encrypted` | The file is not protected, do not use it, ask for a new invitation |
+| `password_wrong` | The password does not fit, or the file is damaged |
+| `other_ca` | The signature is wrong. Do not use this invitation, call the administrator |
+| `ca`, `internal` | An internal error, with the text of the library |
 
 ## 10. Log
 
@@ -729,7 +782,11 @@ Remaining risks:
   VPN".
 - Host names of lighthouses are looked up outside the VPN.
 - The `firewall` section of the configuration decides which other nodes can reach this device.
-- Joining (section 9) is only as safe as the call: whoever accepts a code from a message, or from a stranger
+- **An invitation contains the private key of the device.** Whoever photographs the QR codes, or gets a file and its password, can join as
+  this device until its certificate is blocked. A request (section 9.3) avoids this.
+- Whoever gets the user to scan a false invitation decides where the traffic of the device goes. The page shows the name and
+  what the network carries, but it cannot prove who made the invitation.
+- Joining with a request (section 9.3) is only as safe as the call: whoever accepts a code from a message, or from a stranger
   who calls, can end up in the network of an attacker.
 - Before Android 12, another app with the permission to draw over others can cover the code of the
   device.

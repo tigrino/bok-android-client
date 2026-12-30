@@ -38,7 +38,7 @@ private class FakeBok : BokCore {
     // Android has a function for this only from version 9 on.
     private val isolated = Process.myUid() % 100_000 >= 99_000
 
-    override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE},"enroll":${BokCore.ENROLL}}"""
+    override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE},"enroll":${BokCore.ENROLL},"invite":${BokCore.INVITE}}"""
 
     // MOCK-UP. The code differs each time, because the app recognises a finished renewal by it.
     // The name "crash" ends the process, a name with a wrong length is refused.
@@ -47,6 +47,20 @@ private class FakeBok : BokCore {
         if (name.length !in 1..64) return refusal("name")
         val code = List(16) { "0123456789ABCDEFGHJKMNPQRSTVWXYZ".random() }.chunked(4).joinToString("-") { it.joinToString("") }
         return """{"request":"bokreq1:standin","check":"$code","state":"bokstate1:standin"}"""
+    }
+
+    // MOCK-UP. Like enrollOpen, with the prefix bokinv1. The field "password" makes a password necessary,
+    // and the field "signed_by" is the CA in the result, too, because the next invitation is compared with it.
+    override fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?): String {
+        val word = invitation.trim().removePrefix("bokinv1:")
+        if (word == invitation.trim()) return refusal("format")
+        if (word in setOf("version", "password_needed", "password_wrong")) return refusal(word)
+        val own = if (word.startsWith("eyJ")) JSONObject(String(Base64.getDecoder().decode(word))) else JSONObject()
+        val wanted = own.optString("password")
+        if (wanted.isEmpty() && !scanned) return refusal("not_encrypted")
+        if (wanted.isNotEmpty() && password == null) return refusal("password_needed")
+        if (wanted.isNotEmpty() && !sameCheck(password.orEmpty(), wanted)) return refusal("password_wrong")
+        return enrollOpen("", "bokrep1:$word", knownCa)
     }
 
     // MOCK-UP. "bokrep1:CODE" is refused with this code, "bokrep1:crash" ends the process, every other

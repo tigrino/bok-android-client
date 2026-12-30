@@ -112,6 +112,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val tracker = HealthTracker()
 
     val joining = Joining(this, app, viewModelScope, store, requestStore)
+    val inviting = Inviting(this, app, viewModelScope, store)
 
     /** Null until the networks have been read. */
     var listing by mutableStateOf<Listing?>(null)

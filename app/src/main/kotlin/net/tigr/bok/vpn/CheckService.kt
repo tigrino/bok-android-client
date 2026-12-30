@@ -7,6 +7,7 @@ import android.os.Process
 import net.tigr.bok.core.createBok
 import net.tigr.bok.core.enrollError
 import net.tigr.bok.core.interfaceError
+import net.tigr.bok.core.inviteError
 import org.json.JSONObject
 
 /** Runs in an isolated process, because nobody has accepted the configuration or the reply yet. */
@@ -22,6 +23,9 @@ class CheckService : Service() {
 
         override fun enrollOpen(state: String, reply: String, knownCa: String?): String =
             refused(core.enrollError()) ?: core.enrollOpen(state, reply, knownCa)
+
+        override fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?): String =
+            refused(core.inviteError()) ?: core.inviteOpen(invitation, scanned, password, knownCa)
     }
 
     private fun refused(error: String?): String? =
