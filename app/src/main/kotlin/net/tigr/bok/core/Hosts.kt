@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-/** A device of the network, or a fixed name if [certificate] is null. The first of [names] has the ending of the network. */
+/** A device of the network, or a fixed name if [certificate] is null. [names] has at most one entry today, the complete name. */
 data class Host(val names: List<String>, val certificate: String?, val addresses: List<String>, val problem: String?)
 
 /** The devices from the answer of the library. */

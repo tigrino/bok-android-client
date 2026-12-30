@@ -820,7 +820,8 @@ Remaining risks:
 
 ## 13. Names of hosts (*planned for 1.1.0*)
 
-The user reaches a device of the network by its name, for example `nas` or `nas.bok`. The library holds the list of names and answers
+The user reaches a device of the network by its complete name, for example `nas.bok`. If only `nas` is typed, Android adds the ending, because
+it is set as search domain. A certificate that says only `nas` is answered as `nas.bok`. The library holds the list of names and answers
 lookups inside the tunnel, see section 15 of `doc/DESIGN.md` in the Bok repository. The app sets the DNS server, answers the names that do not
 belong to the network, keeps the list between connections, and shows it.
 
@@ -906,7 +907,7 @@ The page of a network shows its devices, connected or not: name, addresses, whet
 - Without a list: "The names come from the lighthouse when you are connected", or "This network has no names" if `names` is null.
 - A tap on a device offers *Copy name*, *Copy address* and, if possible, *Open in browser*.
 
-**Open in browser** opens `http://NAME/`, where NAME is the first name of the device, with its ending. The user could otherwise type it into the address bar, where some browsers search for it instead.
+**Open in browser** opens `http://NAME/`, where NAME is the complete name of the device. The user could otherwise type it into the address bar, where some browsers search for it instead.
 It is offered only if all of this is true at the moment of the tap. Otherwise a DNS server outside of the network could lead to a forged page. The page names the first condition that is missing:
 
 | Condition | Text |
@@ -929,6 +930,9 @@ The link is sent to exactly this app. `:vpn` says which network runs, whether lo
 | `dots` | The ending of this name does not belong to this network, so only the address works |
 | `ambiguous` | Several devices have this name, so only the address works. Ask your administrator |
 | other | This device has no usable name, only the address works |
+
+**Name of this device.** For a request (section 9.3), the app suggests the model as the name. From 1.1.0 on it suggests a form that can be used as a name in the network: lower case, and a hyphen in place of
+everything except letters and digits, for example `pixel-8`. The user can still type any name that the library allows. A hint says that only letters, digits and hyphens lead to a name that others can use.
 
 ### 13.6 What the user is told if names do not work
 
@@ -963,13 +967,13 @@ IControl { String running(); }      // JSON: id, lookups, excluded apps, and a n
 ICheck { ParcelFileDescriptor names(in ParcelFileDescriptor input); }
 ```
 
-`startNames` owns `tunFd` and `namesFd` in every case, like `start`. The parser follows the rules of section 3.1, except that long lists are cut and never refused: at most 2000 devices, 16 names and 16 addresses for each. One
+`startNames` owns `tunFd` and `namesFd` in every case, like `start`. The parser follows the rules of section 3.1, except that long lists are cut and never refused: at most 2000 devices, and 16 addresses for each. `names` has at most one entry today. One
 odd certificate must not hide all others. A library without `"names": 1` is refused like one with a wrong interface.
 
 ### 13.8 Limits and remaining risks
 
-- **Bare names** that the network does not know, such as `printer`, are looked up in the network below, so that devices at home are still found. This is a decision of the owner. As long as the phone has no list
-  yet, also `nas` is asked there, and a hostile WLAN can answer it. Names with the ending, such as `nas.bok`, never go outside while lookups are on, and *Open in browser* uses only these.
+- **Bare names** that the network does not know, such as `printer`, are looked up in the network below, so that devices at home are still found. This is a decision of the owner. Android tries `nas.bok` first. As long as
+  the phone has no list yet, `nas` is asked outside after that, and a hostile WLAN can answer it. Names with the ending, such as `nas.bok`, never go outside while lookups are on, and *Open in browser* uses only these.
 - Apps that are left out of the VPN, and browsers with a DNS provider of their own, do not find the names.
 - While the VPN is off or being connected, a name can go to the DNS server of the network below. "Block connections without VPN" reduces that. There are reports that Android lets lookups pass in spite of it.
 - An open tab or a bookmark with `http://nas.bok/` can be loaded again while the VPN is off. A hostile WLAN can then answer, and gets the cookies of the page. Only HTTPS on the device prevents this.
