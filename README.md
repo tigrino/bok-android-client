@@ -7,20 +7,39 @@ one. Bok is [Nebula](https://github.com/slackhq/nebula) with a disguise: the pac
 nodes exchange look like random data, so that filters which search for known VPN protocols
 find nothing to recognise.
 
-> **Status:** early development. The app connects to a Bok network and carries traffic in an
-> emulator and on one tablet. No release has been published.
+> **Status:** version 1.0.0 is the first release. It is tested thoroughly in an emulator, and briefly on
+> one tablet with Android 16. How it does over weeks, on other devices and with mobile data is not known yet, so keep
+> another way to your computers at first.
 
-## What it will do
+## What it does
 
 - Connect a phone or tablet to a Bok network as a normal node.
-- Join a network without the private key ever leaving the device.
+- Join a network by scanning an invitation, or with a request, so that the private key never leaves the device.
 - Keep several networks, with one active at a time.
 - Work with Android's always-on VPN, and leave selected apps out of the VPN.
 - Show which devices are connected, directly or through a relay, and name the likely cause
   if a connection fails.
 
-The app will contain no advertising, no tracking and no updater of its own. It needs a Bok
+The app contains no advertising, no tracking and no updater of its own. It needs a Bok
 network that you or somebody you know runs. There is no central service.
+
+## Installation
+
+Download `bok-VERSION-release.apk` from the [releases](https://github.com/tigrino/bok-android-client/releases) and open it on the
+phone. The app needs Android 8.0 or newer. Android asks whether the browser or file manager may install apps.
+
+The certificate of the signature has this SHA-256 fingerprint. `apksigner verify --print-certs FILE` shows it, and Android refuses
+an update with another signature:
+
+```
+2af834e7cf6cd0d03ee43a50c3e853b780f93edaf030069622461f328fd63bae
+```
+
+The app has no updater. Look at the releases from time to time, or let an app such as
+[Obtainium](https://github.com/ImranR98/Obtainium) do it. Distribution through F-Droid is planned.
+
+**Versions.** The first two numbers are those of the Bok release that the app belongs to, for example 1.0. The last one
+counts the corrections of the app and is independent of Bok. The log page of the app shows which version of Bok it contains.
 
 ## How it works
 
@@ -92,10 +111,10 @@ python3 test/device/run.py SERIAL # tests of the installed app from outside, nee
 
 After a change of a library, record the checksums again with
 `gradle --write-verification-metadata sha256` and the first three Gradle commands, and look at
-the difference.
+the difference. Use an empty directory as `GRADLE_USER_HOME` for it, because files that are already there are not recorded.
 
-The tests on a device delete the data of the app there. The app runs on Android 8.0 and newer. It is planned to be distributed
-through [F-Droid](https://f-droid.org).
+The tests on a device delete the data of the app there. The app runs on Android 8.0 and newer.
+[RELEASING.md](RELEASING.md) describes how a release is made.
 
 ## Contributing
 

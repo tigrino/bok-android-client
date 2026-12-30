@@ -1,0 +1,5 @@
+First release, together with Bok 1.0.0.
+
+- Join a network by scanning an invitation, from a file with a password, or with a request
+- Several networks, always-on VPN, apps outside the VPN
+- Renewal of certificates and settings with a new invitation or request

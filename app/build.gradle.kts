@@ -40,7 +40,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters += bokAbis
     }
@@ -91,23 +91,28 @@ val bokDirectory = rootDir.resolve("bok")
 val goVersion = "go1.27.5"
 val goFound = providers.exec { commandLine("go", "env", "GOVERSION") }.standardOutput.asText.map { it.trim() }
 
-// The full hash, because the length of a short one depends on the copy of the repository.
-val bokCommit = providers.exec {
+// The version of Bok as the app shows it, for example 1.0.0-1bf676debde6. The number comes from a file and not from
+// a tag, because a copy of the repository can lack the tags. The length of a hash that Git shortens depends on the copy.
+val bokVersion = providers.exec {
     commandLine("git", "-C", bokDirectory.path, "describe", "--always", "--abbrev=40", "--dirty", "--exclude=*")
-}.standardOutput.asText.map { it.trim() }
+}.standardOutput.asText.zip(providers.fileContents(layout.projectDirectory.file("../bok/debian/changelog")).asText) { git, changelog ->
+    val number = Regex("^bok \\(([0-9.]+)\\)").find(changelog)?.groupValues?.get(1) ?: error("no version in bok/debian/changelog")
+    val dirty = if (git.trim().endsWith("-dirty")) "-dirty" else ""
+    "$number-${git.take(12)}$dirty"
+}
 
 val buildBok = tasks.register<Exec>("buildBok") {
     description = "Builds the Bok library for Android. Needs Go, make, patch and Perl."
     // Gradle can store only local values for the next build.
     val abis = bokAbis
-    val commit = bokCommit
+    val version = bokVersion
     val directory = bokDirectory
     val wanted = goVersion
     val found = goFound
     val ndk = androidComponents.sdkComponents.ndkDirectory.map { it.asFile.path }
     inputs.files(fileTree(bokDirectory) { exclude("build", "vendor", ".git") })
     inputs.property("abis", abis)
-    inputs.property("commit", commit)
+    inputs.property("version", version)
     inputs.property("go", found)
     inputs.property("ndk", ndk)
     outputs.dir(bokDirectory.resolve("build/android"))
@@ -119,7 +124,7 @@ val buildBok = tasks.register<Exec>("buildBok") {
         check(found.get() == wanted) { "Go is ${found.get()}, but this app is built with $wanted, see app/build.gradle.kts" }
     }
     argumentProviders.add {
-        listOf("android", "NDK=${ndk.get()}", "ABIS=${abis.joinToString(" ")}", "BOK_VERSION=0.0.0-${commit.get()}")
+        listOf("android", "NDK=${ndk.get()}", "ABIS=${abis.joinToString(" ")}", "BOK_VERSION=${version.get()}")
     }
 }
 tasks.configureEach {

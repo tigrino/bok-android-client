@@ -1,0 +1,17 @@
+Bok connects your phone or tablet to a Bok network: a mesh VPN between your own computers whose packets look like random data. It is based on Nebula. Filters that search for known VPN protocols find nothing to recognise.
+
+You need a Bok network that you or somebody you know runs. There is no central service and no account.
+
+What the app does:
+
+- Joins a network by scanning an invitation from the screen of the administrator, or from a file with a password
+- Joins with a request instead, if the private key must never leave the device
+- Shows what a network will carry before you join
+- Keeps several networks, with one active at a time
+- Works with Android's always-on VPN, and leaves selected apps out of the VPN
+- Shows which devices are connected, directly or through a relay, and names the likely cause if a connection fails
+- Stores networks and keys encrypted with a key of Android's keystore
+
+What it cannot do: hide that, when and how much two devices communicate, or get through networks that block all UDP or admit only known protocols.
+
+Bok is free and open source under the MIT licence. It contains no advertising, no tracking and no updater. The camera is only used to scan an invitation, and no picture is stored.

@@ -24,7 +24,8 @@ removes a file or section.
 | `test/device/` | Tests of the installed app from outside, through adb, and scripts that make throwaway networks, replies and invitations |
 | `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/` | Build settings, versions and checksums of tools and libraries |
 | `doc/icon.svg` | The icon of Bok, for this project and others. The app has its own copy as vector drawables in `app/src/main/res/` |
-| `fastlane/` | Icon and texts for F-Droid |
+| `fastlane/` | Icon, texts and changes of each version, for the release and later for F-Droid |
+| `RELEASING.md` | Version numbers, and how a release is built, checked and published |
 | `CLAUDE.md` | This map |
 | `LICENSE` | MIT licence |
 | `.gitignore` | Excludes local files, signing keys, key material, captures, logs and build output |
