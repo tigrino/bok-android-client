@@ -817,3 +817,154 @@ Remaining risks:
 - Whoever transports a reply can hold it back. The time in a reply only leads to a question, so a user
   can accept an old one.
 - The provider of a mail or messenger service sees the name of the device in a request, and that Bok is used.
+
+## 13. Names of hosts (*planned for 1.1.0*)
+
+The user reaches a device of the network by its name, for example `nas` or `nas.bok`. The library holds the list of names and answers
+lookups inside the tunnel, see section 15 of `doc/DESIGN.md` in the Bok repository. The app sets the DNS server, answers the names that do not
+belong to the network, keeps the list between connections, and shows it.
+
+### 13.1 Lookups on or off
+
+Lookups are **on** if all of this is true, otherwise they are **off**:
+
+- `check` returns `names` with at least one entry in `servers`
+- the user has agreed to the names (section 13.2)
+- the network below has no fixed provider for Private DNS
+
+| | On | Off |
+|---|---|---|
+| DNS servers of the tun device | `names.servers` | those of `dns` as in section 5.2, none with a fixed provider |
+| Search domains | exactly `names.search_domains` | those of `dns`, none with a fixed provider |
+| Start | `startNames` with one end of a socket pair | `startNames` with -1 |
+
+**Fixed provider.** With one, Android can resolve no name at all as soon as a VPN sets a DNS server: it looks for the provider inside the VPN. This was measured with
+Android 15. The provider is known from `LinkProperties.privateDnsServerName` of the network below, from Android 9 on. The service watches only whether there is one, not which:
+
+- Without a network below, the last known value counts.
+- It is compared while a node runs, and once more directly after a start. A value that has been different for two seconds leads to one new connection of the kind of section 9.4. If that is refused, the old
+  node goes on, nothing is stored as an error, and there is no further attempt before the next change.
+- During the waiting time after a crash nothing happens, since the start that follows uses the new value anyway.
+
+### 13.2 What the user agrees to
+
+A configuration decides which names it takes over. Import, reply and invitation therefore show, together with section 8.1:
+
+- all zones: "Names that end in .bok lead into this network"
+- all fixed names with their addresses. `check` does not return them, so they come from `names` in `:check`
+- with `dns`: "Names in example.com are looked up by 10.20.30.5", or "All name lookups go to 10.20.30.5" if `match_domains` is empty
+
+A zone other than `bok`, `internal` or one below `home.arpa` needs a check box of its own, also for an invitation: "All names in example.com, also those of
+public websites, lead into this network".
+
+`Network` stores what was agreed to: zones, fixed names, name servers, search domains and match domains. If a start finds something else, the network is refused as in step 2 of section 5.1.
+
+**Networks from 1.0.0.** The names are switched on without a question only if the zones are exactly `bok` and there are neither fixed names nor `dns`. Otherwise the network behaves as in
+1.0.0, including `dns`, and its page offers *Use names* with the same statements.
+
+### 13.3 Foreign names
+
+`ForeignNames` runs in `:vpn` and serves the other end of the socket pair. A message is `kind (1) | number (4) | content`. Kind 1 is a query, kind 2 the answer with the same number, and
+kind 3 says that there is a new list. Other kinds are ignored.
+
+- **Network below:** the default network of the app at the time of the query. Without one, the empty answer follows at once. If the network changes, open queries are cancelled and get the empty answer.
+- **Android 10 and newer:** `DnsResolver.rawQuery`. It respects Private DNS and uses Android's cache of that network.
+- **Android 8 and 9, and names in `.local` on all versions:** `Network.getAllByName` for the types A and AAAA, with a TTL of 60 seconds. Other types get an answer without content. Android then takes
+  care of encryption, retries and mDNS, and the app does not have to read messages from a foreign network. At most 32 of these run at once.
+- Every query gets exactly one answer, after 10 seconds at the latest. At most 200 are open, a further one gets the empty answer, because Android allows 256 for the whole app, and the node needs some for itself.
+- **No answer lives longer than 60 seconds.** The library limits it. Android keeps the answers for the VPN and not for the network they come from, so a forged answer of a WLAN would otherwise go along into the
+  next network.
+- What the user looks up is never logged, not even the number of queries.
+- Every thread and every callback catches everything. The executor never refuses work. One lock covers writing and closing, because a late callback must not write to a number that belongs to
+  another file by then. A failure here never ends the connection.
+- If the start is overtaken before `startNames` was called, the app closes both ends.
+
+### 13.4 Storage
+
+The text `stored` of the library is kept for each network in a file of its own in the directory `names`, encrypted like networks (section 4). The text `names:` and the id are authenticated with it.
+
+- **Only `:vpn` writes and only one thread does it,** the one that starts and ends nodes. It reads the text from the library after kind 3, once after `startNames`, and after a node has ended, always before the next
+  one is started. The library does not say which node its answer belongs to, so this order is the only protection against storing the list of one network for another.
+- The stored list is read after the last one was written. It is written only if it has changed, at most once in 10 seconds, and the last one before the service ends.
+- `:vpn` never creates the key, and writes only for a network that still exists. Lists count neither for the creation of the key nor for lost networks (section 4). The main process
+  removes the list with its network, and lists whose network has no file. It never touches unfinished files of `:vpn`.
+- A list that is missing, cannot be read or is larger than 512 KiB is no error. The start goes on without it, because the library fetches it again. A renewal keeps the list, the library checks it against the CA.
+
+### 13.5 The list on the screen
+
+The page of a network shows its devices, connected or not: name, addresses, whether there is a tunnel, directly or through a relay, and a sentence if a device has no name.
+
+- **Source:** always `names` in `:check` with the stored settings and the stored list, when the page is opened and when the stored list has changed. `key` is removed from `pki` before. Configuration and list are passed
+  through descriptors, and the result comes back in the same way with at most 2 MiB, because Android limits what it transfers at once. Each end of a pipe has a thread of its own. The call has the same 20 seconds
+  as a check, and does not run while a request creates keys.
+- Whether a device is connected, and how, comes from `status`, compared by address. Connected devices that are not in the list are shown as well, with the name in their certificate. So nothing is missing in comparison to
+  1.0.0 if the lighthouses have an older version.
+- Without a list: "The names come from the lighthouse when you are connected", or "This network has no names" if `names` is null.
+- A tap on a device offers *Copy name*, *Copy address* and, if possible, *Open in browser*.
+
+**Open in browser** opens `http://NAME/`, where NAME is the first name of the device, with its ending. The user could otherwise type it into the address bar, where some browsers search for it instead.
+It is offered only if all of this is true at the moment of the tap. Otherwise a DNS server outside of the network could lead to a forged page. The page names the first condition that is missing:
+
+| Condition | Text |
+|---|---|
+| this network is connected, not being connected | Connect first |
+| lookups are on in the running connection | see section 13.6 |
+| the device has a name | the sentence for its problem |
+| there is a default browser in the same profile, found with a neutral `http:` address | No default browser is set. Copy the name instead |
+| the running connection does not leave this browser out | BROWSER is left out of the VPN. Change it under *Apps outside the VPN*, and connect again |
+
+The link is sent to exactly this app. `:vpn` says which network runs, whether lookups are on and which apps were left out when the tun device was created. The stored selection can be newer.
+
+| `problem` | What the page says |
+|---|---|
+| `expired` | The certificate of this device has expired. Ask your administrator |
+| `address` | This device has no address in your network. Ask your administrator |
+| `replaced` | Another device has the address of this one now |
+| `characters` | The name contains characters that are not possible here, so only its address works |
+| `reserved` | This name has a special meaning, so only the address works |
+| `dots` | The ending of this name does not belong to this network, so only the address works |
+| `ambiguous` | Several devices have this name, so only the address works. Ask your administrator |
+| other | This device has no usable name, only the address works |
+
+### 13.6 What the user is told if names do not work
+
+| Cause | Text, on the home screen below the state and on the page of the network |
+|---|---|
+| fixed provider | Names such as nas.bok do not work, because this device uses the private DNS provider dns.google. Addresses work. For names, set Private DNS to Automatic in Android's network settings. Your other lookups are then encrypted only where the network supports it |
+| not agreed | This network can use names. *Use names* |
+| no servers | This network cannot look up names. Ask your administrator |
+
+The network counts as connected. If a fixed provider keeps the servers of `dns` from being used, the page does not claim that lookups go to them.
+
+### 13.7 Interfaces
+
+```kotlin
+// core
+data class Names(val zones: List<String>, val servers: List<String>, val searchDomains: List<String>)       // in CheckResult.Valid, null if missing
+data class Host(val names: List<String>, val certificate: String?, val addresses: List<String>, val problem: String?)
+sealed interface HostList {
+    data class Hosts(val zones: List<String>, val hosts: List<Host>) : HostList
+    data class Failed(val code: String) : HostList
+    companion object { fun parse(text: String): HostList }
+}
+fun storedNames(text: String): String?      // only the field "stored" of the answer, null if there is none
+interface BokCore {
+    fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String?
+    fun names(config: String?, pki: String?, names: String?): String
+}
+// AIDL
+IControl { String running(); }      // JSON: id, lookups, excluded apps, and a number that grows with each stored list
+ICheck { ParcelFileDescriptor names(in ParcelFileDescriptor input); }
+```
+
+`startNames` owns `tunFd` and `namesFd` in every case, like `start`. The parser follows the rules of section 3.1, except that long lists are cut and never refused: at most 2000 devices, 16 names and 16 addresses for each. One
+odd certificate must not hide all others. A library without `"names": 1` is refused like one with a wrong interface.
+
+### 13.8 Limits and remaining risks
+
+- **Bare names** that the network does not know, such as `router`, stay inside while lookups are on. A device at home that is known only to the router is then not found by its bare name. *(Decision of the owner open.)*
+- Apps that are left out of the VPN, and browsers with a DNS provider of their own, do not find the names.
+- While the VPN is off or being connected, a name can go to the DNS server of the network below. "Block connections without VPN" reduces that. There are reports that Android lets lookups pass in spite of it.
+- An open tab or a bookmark with `http://nas.bok/` can be loaded again while the VPN is off. A hostile WLAN can then answer, and gets the cookies of the page. Only HTTPS on the device prevents this.
+- With lookups on, an app that asks very many names can disturb the lookups of others.
+- Measured so far only with Android 15 and Chrome 124. Android 8, 9, 10 and 16 have to be tested: answers larger than the MTU, the search domain, the refusal of port 853, and when `privateDnsServerName` appears.
