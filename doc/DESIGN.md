@@ -850,16 +850,16 @@ Android 15. The provider is known from `LinkProperties.privateDnsServerName` of 
 
 A configuration decides which names it takes over. Import, reply and invitation therefore show, together with section 8.1:
 
-- all zones: "Names that end in .bok lead into this network"
+- the zone: "Names that end in .bok lead into this network". A network has exactly one, and fixed names always lie in it
 - all fixed names with their addresses, from `names.hosts` of `check`
 - with `dns`: "Names in example.com are looked up by 10.20.30.5", or "All name lookups go to 10.20.30.5" if `match_domains` is empty
 
 A zone other than `bok`, `internal` or one below `home.arpa` needs a check box of its own, also for an invitation: "All names in example.com, also those of
 public websites, lead into this network".
 
-`Network` stores what was agreed to: zones, fixed names, name servers, search domains and match domains. If a start finds something else, the network is refused as in step 2 of section 5.1.
+`Network` stores what was agreed to: the zone, fixed names, name servers, search domains and match domains. If a start finds something else, the network is refused as in step 2 of section 5.1.
 
-**Networks from 1.0.0.** The names are switched on without a question only if the zones are exactly `bok` and there are neither fixed names nor `dns`. Otherwise the network behaves as in
+**Networks from 1.0.0.** The names are switched on without a question only if the zone is `bok` and there are neither fixed names nor `dns`. Otherwise the network behaves as in
 1.0.0, including `dns`, and its page offers *Use names* with the same statements.
 
 ### 13.3 Foreign names
@@ -869,7 +869,8 @@ kind 3 says that there is a new list. Other kinds are ignored.
 
 - **Network below:** the default network of the app at the time of the query. Without one, the empty answer follows at once. If the network changes, open queries are cancelled and get the empty answer.
 - **Android 10 and newer:** `DnsResolver.rawQuery`. It respects Private DNS and uses Android's cache of that network.
-- **Android 8 and 9, and names in `.local` on all versions:** `Network.getAllByName` for the types A and AAAA, with a TTL of 60 seconds. Other types get an answer without content. Android then takes
+- **Android 8 and 9, and on all versions names in `.local` and names without a dot:** `Network.getAllByName` for the types A and AAAA, with a TTL of 60 seconds. Unlike `rawQuery` it
+  uses mDNS and the search domains of the network below, so `printer` is found there as without the VPN. Other types get an answer without content. Android then takes
   care of encryption, retries and mDNS, and the app does not have to read messages from a foreign network. At most 32 of these run at once.
 - Every query gets exactly one answer, after 10 seconds at the latest. At most 200 are open, because Android allows 256 for the whole app, and the node needs some
   for itself. A further one ends the oldest, which gets the empty answer. If new ones were refused instead, an app could block all others with a few names whose servers never answer.
@@ -967,7 +968,8 @@ odd certificate must not hide all others. A library without `"names": 1` is refu
 
 ### 13.8 Limits and remaining risks
 
-- **Bare names** that the network does not know, such as `router`, stay inside while lookups are on. A device at home that is known only to the router is then not found by its bare name. *(Decision of the owner open.)*
+- **Bare names** that the network does not know, such as `printer`, are looked up in the network below, so that devices at home are still found. This is a decision of the owner. As long as the phone has no list
+  yet, also `nas` is asked there, and a hostile WLAN can answer it. Names with the ending, such as `nas.bok`, never go outside while lookups are on, and *Open in browser* uses only these.
 - Apps that are left out of the VPN, and browsers with a DNS provider of their own, do not find the names.
 - While the VPN is off or being connected, a name can go to the DNS server of the network below. "Block connections without VPN" reduces that. There are reports that Android lets lookups pass in spite of it.
 - An open tab or a bookmark with `http://nas.bok/` can be loaded again while the VPN is off. A hostile WLAN can then answer, and gets the cookies of the page. Only HTTPS on the device prevents this.
