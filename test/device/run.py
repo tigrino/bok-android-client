@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of the installed debug app from outside: as a user of the screens, and as an observer of
-the device. They follow doc/DESIGN.md, sections 5, 6 and 8.
+"""Tests of the installed app of the build type "standin" from outside: as a user of the screens,
+and as an observer of the device. They follow doc/DESIGN.md, sections 5, 6 and 8.
 
     run.py SERIAL             the usual tests, about four minutes
     run.py SERIAL --all       also the slower and less important ones
@@ -1205,7 +1205,7 @@ def run_test(test, app):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Tests of the installed debug app from outside.")
+    parser = argparse.ArgumentParser(description="Tests of the app with the stand-in from outside.")
     parser.add_argument("serial", nargs="?", help="serial number of the device as in 'adb devices'")
     parser.add_argument("tests", nargs="*", help="names of tests, otherwise the usual ones")
     parser.add_argument("--all", action="store_true", help="also the slower and less important tests")
@@ -1243,6 +1243,8 @@ def main():
         device.uid()
         if not device.shell("run-as %s id" % APP).startswith("uid="):
             sys.exit("the installed app is not a debug build")
+        if "-standin" not in device.shell("dumpsys package %s | grep versionName" % APP):
+            sys.exit("the installed app contains the real library, install the build type standin")
     except Fail as error:
         sys.exit("the device cannot be used: %s" % error)
     try:

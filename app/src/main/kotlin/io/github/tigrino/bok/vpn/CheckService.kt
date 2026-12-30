@@ -3,6 +3,7 @@ package io.github.tigrino.bok.vpn
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.Process
 import io.github.tigrino.bok.core.createBok
 import io.github.tigrino.bok.core.interfaceError
 import org.json.JSONObject
@@ -19,4 +20,7 @@ class CheckService : Service() {
     }
 
     override fun onBind(intent: Intent): IBinder = binder
+
+    /** Ends a check that takes too long, and removes the keys from the memory. */
+    override fun onDestroy() = Process.killProcess(Process.myPid())
 }

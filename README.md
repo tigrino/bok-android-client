@@ -5,8 +5,8 @@ one. Bok is [Nebula](https://github.com/slackhq/nebula) with a disguise: the pac
 nodes exchange look like random data, so that filters which search for known VPN protocols
 find nothing to recognise.
 
-> **Status:** early development. The app can be built and operated, but it contains a stand-in
-> instead of the Bok library and carries no traffic. No release has been published.
+> **Status:** early development. The app connects to a Bok network and carries traffic in an
+> emulator. It has not been tested on real devices. No release has been published.
 
 ## What it will do
 
@@ -64,23 +64,29 @@ Existing configurations can be imported as well. This already works.
 
 ## Building and testing
 
-You need JDK 17 or newer, Gradle 9.9.4, and the Android SDK with platform 36 and build tools
-36.0.0. The path to the SDK is taken from `ANDROID_HOME`.
+You need JDK 17 or newer, Gradle 9.9.4, and the Android SDK with platform 36, build tools 36.0.0
+and NDK 29.0.14206865. The path to the SDK is taken from `ANDROID_HOME`. The Bok library is built
+from the submodule `bok` and needs Go 1.27.5, make, patch and Perl. Another version of Go is
+refused, because it would give another library. The first build downloads the modules of the
+library and checks them against its `go.sum`.
 
 ```
+git submodule update --init      # the source code of the library
 gradle assembleDebug             # the app, in app/build/outputs/apk/debug/
 gradle testDebugUnitTest         # unit tests
 gradle lintDebug                 # static checks
 gradle connectedDebugAndroidTest # tests on a device or emulator
+gradle assembleStandin           # the app for the next command, with a stand-in for the library
 python3 test/device/run.py SERIAL # tests of the installed app from outside, needs an emulator
 ```
 
-After a change of a library, record the checksums again with
-`gradle --write-verification-metadata sha256` and the first three commands, and look at the
-difference.
+`-PbokAbis=x86_64` builds the library only for the processor of an emulator, which is faster.
 
-The last two delete the data of the app on that device. Release builds are disabled until the
-Bok library is included. The app runs on Android 8.0 and newer. It is planned to be distributed
+After a change of a library, record the checksums again with
+`gradle --write-verification-metadata sha256` and the first three Gradle commands, and look at
+the difference.
+
+The tests on a device delete the data of the app there. The app runs on Android 8.0 and newer. It is planned to be distributed
 through [F-Droid](https://f-droid.org).
 
 ## Contributing

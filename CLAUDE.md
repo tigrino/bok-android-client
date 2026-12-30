@@ -17,7 +17,9 @@ removes a file or section.
 | `app/src/main/kotlin/io/github/tigrino/bok/vpn/` | VPN service, check, recovery, notifications, log |
 | `app/src/main/kotlin/io/github/tigrino/bok/ui/` | Screens |
 | `app/src/main/res/` | Texts, icons, theme, backup rules |
-| `app/src/debug/` | Stand-in for the library, to be removed when the library is included |
+| `bok/`, `.gitmodules` | Submodule: source code of the Bok library at a fixed commit. Changes belong into its own repository |
+| `app/src/library/` | Connection to the library (JNI), for debug and release builds |
+| `app/src/standin/` | Stand-in for the library, only for `test/device/run.py`, never published |
 | `app/src/test/`, `app/src/androidTest/` | Unit tests, tests inside the app on a device. Written from `doc/DESIGN.md`, not from the code |
 | `test/device/` | Tests of the installed app from outside, through adb |
 | `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/` | Build settings, versions and checksums of tools and libraries |

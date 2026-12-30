@@ -1,6 +1,7 @@
 package io.github.tigrino.bok.vpn
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -16,7 +17,14 @@ class LogFile(context: Context) {
     private val file = File(context.noBackupFilesDir, "bok.log")
 
     /** Opened for appending, so that several writers do not overwrite each other. */
-    fun open() = FileOutputStream(file, true)
+    private fun open() = FileOutputStream(file, true)
+
+    /** For the library. Null if the file cannot be opened. */
+    fun descriptor(): ParcelFileDescriptor? = try {
+        open().use { ParcelFileDescriptor.dup(it.fd) }
+    } catch (e: IOException) {
+        null
+    }
 
     fun add(message: String) = try {
         open().use {

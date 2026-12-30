@@ -3,10 +3,14 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+// Fewer make test builds faster: -PbokAbis=x86_64
+val bokAbis = providers.gradleProperty("bokAbis").getOrElse("arm64-v8a,armeabi-v7a,x86_64,x86").split(",")
+
 android {
     namespace = "io.github.tigrino.bok"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "io.github.tigrino.bok"
@@ -15,6 +19,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk.abiFilters += bokAbis
     }
     buildFeatures {
         compose = true
@@ -33,18 +38,93 @@ android {
         release {
             vcsInfo.include = false
         }
+        // Only for test/device/run.py: a debug build with a stand-in instead of the library. It
+        // carries no traffic. TODO: remove, see FakeBok.kt.
+        create("standin") {
+            initWith(getByName("debug"))
+            matchingFallbacks += "debug"
+            versionNameSuffix = "-standin"
+        }
     }
+    sourceSets {
+        for (name in listOf("debug", "release")) {
+            getByName(name).kotlin.directories.add("src/library/kotlin")
+        }
+    }
+    externalNativeBuild.ndkBuild.path = file("src/library/cpp/Android.mk")
     lint {
         warningsAsErrors = false
         abortOnError = true
     }
 }
 
-// The Bok library does not exist yet. Until it does, only debug builds are possible, with a
-// stand-in that carries no traffic. TODO: remove this block and src/debug/.../FakeBok.kt
-// when the library is included.
+val bokDirectory = rootDir.resolve("bok")
+
+// Another version of Go gives other libraries, so a published app can only be reproduced with this one.
+val goVersion = "go1.27.5"
+val goFound = providers.exec { commandLine("go", "env", "GOVERSION") }.standardOutput.asText.map { it.trim() }
+
+// The full hash, because the length of a short one depends on the copy of the repository.
+val bokCommit = providers.exec {
+    commandLine("git", "-C", bokDirectory.path, "describe", "--always", "--abbrev=40", "--dirty", "--exclude=*")
+}.standardOutput.asText.map { it.trim() }
+
+val buildBok = tasks.register<Exec>("buildBok") {
+    description = "Builds the Bok library for Android. Needs Go, make, patch and Perl."
+    // Gradle can store only local values for the next build.
+    val abis = bokAbis
+    val commit = bokCommit
+    val directory = bokDirectory
+    val wanted = goVersion
+    val found = goFound
+    val ndk = androidComponents.sdkComponents.ndkDirectory.map { it.asFile.path }
+    inputs.files(fileTree(bokDirectory) { exclude("build", "vendor", ".git") })
+    inputs.property("abis", abis)
+    inputs.property("commit", commit)
+    inputs.property("go", found)
+    inputs.property("ndk", ndk)
+    outputs.dir(bokDirectory.resolve("build/android"))
+    workingDir = bokDirectory
+    executable = "make"
+    doFirst {
+        // Git would otherwise answer for the repository around it.
+        check(directory.resolve(".git").exists()) { "bok is missing, run: git submodule update --init" }
+        check(found.get() == wanted) { "Go is ${found.get()}, but this app is built with $wanted, see app/build.gradle.kts" }
+    }
+    argumentProviders.add {
+        listOf("android", "NDK=${ndk.get()}", "ABIS=${abis.joinToString(" ")}", "BOK_VERSION=0.0.0-${commit.get()}")
+    }
+}
+tasks.configureEach {
+    if (name.startsWith("configureNdkBuild")) dependsOn(buildBok)
+}
+
+abstract class CopyLicences : DefaultTask() {
+    @get:InputFile
+    abstract val from: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val into: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        from.get().asFile.copyTo(into.file("bok-licences.txt").get().asFile, overwrite = true)
+    }
+}
+
+// The licences of the library and of everything it contains have to be part of the app.
+val bokLicences = tasks.register<CopyLicences>("bokLicences") {
+    dependsOn(buildBok)
+    from = bokDirectory.resolve("build/android/LICENCES.txt")
+}
 androidComponents {
-    beforeVariants(selector().withBuildType("release")) { it.enable = false }
+    // The stand-in needs no native code.
+    onVariants(selector().withBuildType("standin")) { it.packaging.jniLibs.excludes.add("**/libbok*.so") }
+    for (type in listOf("debug", "release")) {
+        onVariants(selector().withBuildType(type)) {
+            it.sources.assets?.addGeneratedSourceDirectory(bokLicences, CopyLicences::into)
+        }
+    }
 }
 
 dependencies {

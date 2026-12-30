@@ -1,0 +1,132 @@
+/* Connects io.github.tigrino.bok.core.Native with the library, see bok.h.
+ *
+ * Texts are passed as UTF-8 in byte arrays, because the text functions of JNI use another
+ * encoding and fail with characters outside of it. */
+#include <jni.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "bok.h"
+
+#define NATIVE(type, name) JNIEXPORT type JNICALL Java_io_github_tigrino_bok_core_Native_##name
+
+/* Copies an argument. A missing one becomes NULL. Returns false, with nothing to release, if
+ * there is no memory or the text contains a zero byte, which would cut it off. */
+static bool copy(JNIEnv *env, jbyteArray from, char **to)
+{
+    *to = NULL;
+    if (from == NULL)
+        return true;
+    size_t length = (size_t)(*env)->GetArrayLength(env, from);
+    char *text = malloc(length + 1);
+    if (text == NULL)
+        return false;
+    (*env)->GetByteArrayRegion(env, from, 0, (jsize)length, (jbyte *)text);
+    text[length] = 0;
+    if (memchr(text, 0, length) != NULL) {
+        free(text);
+        return false;
+    }
+    *to = text;
+    return true;
+}
+
+static jbyteArray bytes(JNIEnv *env, const char *text)
+{
+    if (text == NULL)
+        return NULL;
+    jsize length = (jsize)strlen(text);
+    jbyteArray array = (*env)->NewByteArray(env, length);
+    if (array != NULL)
+        (*env)->SetByteArrayRegion(env, array, 0, length, (const jbyte *)text);
+    return array;
+}
+
+/* Converts a text of the library and releases it. */
+static jbyteArray result(JNIEnv *env, char *text)
+{
+    jbyteArray array = bytes(env, text);
+    bok_free(text);
+    return array;
+}
+
+struct arguments {
+    char *config, *keys, *pki;
+};
+
+static void release(struct arguments *a)
+{
+    free(a->config);
+    free(a->keys);
+    free(a->pki);
+}
+
+/* On an error everything is released. */
+static bool take(JNIEnv *env, struct arguments *a, jbyteArray config, jbyteArray keys, jbyteArray pki)
+{
+    *a = (struct arguments){0};
+    if (copy(env, config, &a->config) && copy(env, keys, &a->keys) && copy(env, pki, &a->pki))
+        return true;
+    release(a);
+    return false;
+}
+
+NATIVE(jbyteArray, version)(JNIEnv *env, jclass class)
+{
+    (void)class;
+    return result(env, bok_version());
+}
+
+NATIVE(jbyteArray, check)(JNIEnv *env, jclass class, jbyteArray config, jbyteArray keys, jbyteArray pki)
+{
+    (void)class;
+    struct arguments a;
+    if (!take(env, &a, config, keys, pki))
+        return bytes(env, "{\"code\": \"config\", \"error\": \"config: zero byte or not enough memory\"}");
+    char *text = bok_check(a.config, a.keys, a.pki);
+    release(&a);
+    return result(env, text);
+}
+
+/* tun_fd is closed in every case, like in bok_start. */
+NATIVE(jbyteArray, start)(JNIEnv *env, jclass class, jbyteArray config, jbyteArray keys, jbyteArray pki,
+                          jint tun_fd, jint log_fd)
+{
+    (void)class;
+    struct arguments a;
+    if (!take(env, &a, config, keys, pki)) {
+        close(tun_fd);
+        return bytes(env, "config: zero byte or not enough memory");
+    }
+    char *text = bok_start(a.config, a.keys, a.pki, tun_fd, log_fd);
+    release(&a);
+    return result(env, text);
+}
+
+NATIVE(jbyteArray, await)(JNIEnv *env, jclass class)
+{
+    (void)class;
+    return result(env, bok_wait());
+}
+
+NATIVE(void, stop)(JNIEnv *env, jclass class)
+{
+    (void)env;
+    (void)class;
+    bok_stop();
+}
+
+NATIVE(void, rebind)(JNIEnv *env, jclass class)
+{
+    (void)env;
+    (void)class;
+    bok_rebind();
+}
+
+NATIVE(jbyteArray, status)(JNIEnv *env, jclass class)
+{
+    (void)class;
+    return result(env, bok_status());
+}

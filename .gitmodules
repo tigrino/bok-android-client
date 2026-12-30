@@ -1,0 +1,3 @@
+[submodule "bok"]
+	path = bok
+	url = https://github.com/tigrino/bok

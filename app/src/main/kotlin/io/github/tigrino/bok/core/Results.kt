@@ -133,7 +133,7 @@ private fun address(text: String): String =
  * The library can quote a configuration that nobody trusts yet. Line breaks and invisible
  * characters could make its texts look like those of the app.
  */
-private fun clean(text: String): String = buildString {
+internal fun clean(text: String): String = buildString {
     var i = 0
     while (i < text.length && length < MAX_SHOWN) {
         val c = text.codePointAt(i)

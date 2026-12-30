@@ -93,8 +93,23 @@ refused with a message that names the wrong version.
 fun interfaceOf(version: String): Int?   // null if the text cannot be read
 ```
 
-Until the library exists, debug builds contain a stand-in that carries no traffic, and release
-builds are disabled.
+The library comes from the submodule `bok`, at a fixed commit. The build compiles it for all
+processors, and the app contains its licences as the asset `bok-licences.txt`. `core.createBok()`
+returns the library. Several calls in one process return the same node, because its state belongs
+to the process.
+
+- A small layer in C (JNI) passes all texts as UTF-8 in both directions, also characters outside the
+  basic plane.
+- A text with a zero byte is refused before the library sees it, since it would be cut off there:
+  `check` returns the code `config`, `start` an error, and `tunFd` is closed as always.
+- Missing `pki` reaches the library as NULL.
+- `await` returns at once if no node was started, and also if the node has ended before the call.
+- The results and texts of the library are described in sections 12.3 and 12.4 of `doc/DESIGN.md` in
+  the Bok repository, the limits for configurations in section 12.7.
+
+The build type `standin` contains a stand-in instead of the library. It carries no traffic and
+exists only for the tests from outside (`test/device/run.py`), which need crashes and delays at a chosen
+moment. It is never published.
 
 ### 3.1 Results
 
@@ -146,7 +161,7 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
   unknown code becomes `internal`, the text of the error is kept.
 - The library can quote the configuration, so its texts are cleaned before they are shown: control
   characters, line breaks and invisible format characters become one space each, and texts are cut after 500
-  characters. This applies to `error`, `warnings` and the names of devices. An answer longer than
+  characters. This applies to `error`, `warnings`, the names of devices and the errors of `start` and `await`. An answer longer than
   256 Ki characters is `Invalid` with the code `internal`.
 - `not_after` must be a time and the DNS servers addresses, which become canonical. Domains are cleaned
   like texts. More than 100 networks, 1000 routes, 100 warnings, or 16 entries in a list of `dns` are
@@ -321,8 +336,8 @@ off, the network is shown as off at once.
 ### 5.4 Change of the network
 
 The service watches the default network of the app, which is the one below the VPN, and calls
-`rebind` whenever Android reports one, also for the first. The call is harmless if nothing has
-changed.
+`rebind` whenever Android reports one, also for the first, and when the addresses of the network
+change. The call is harmless if nothing has changed.
 
 ### 5.5 End
 
@@ -520,7 +535,8 @@ contain addresses, among them those of lighthouses, so the app warns before shar
 |---|---|
 | Unit tests on the computer | Functions and classes of sections 3, 5.2, 6 (`restartDelay`) and 7, and the JSON of section 4 |
 | Tests on a device or emulator | Sections 4, 5, 6 and 8 with a real Keystore and VPN service |
-| With the library, *planned* | Traffic with a Bok node, the library in an isolated process, change of the network, sleep, battery, ARM devices, the added default route of section 5.2 |
+| With the library on a device or emulator | Section 3: every function through JNI, repeated starts, descriptors, the library in the isolated process |
+| With a Bok node, *planned* | Traffic, change of the network, sleep, battery, ARM devices, the added default route of section 5.2 |
 
 The tests are written from this document, not from the code.
 
@@ -528,7 +544,6 @@ The tests are written from this document, not from the code.
 
 Gaps:
 
-- The library is not included yet.
 - After a crash or an error, traffic uses the normal connection until the VPN is back, unless
   "Block connections without VPN" is on. The app does not hold the tunnel open meanwhile.
 - If the main process and the VPN process die together, only always-on VPN starts again, after a

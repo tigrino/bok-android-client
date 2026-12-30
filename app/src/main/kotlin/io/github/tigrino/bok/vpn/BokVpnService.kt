@@ -7,6 +7,8 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkAddress
+import android.net.LinkProperties
 import android.net.Network
 import android.net.VpnService
 import android.os.Build
@@ -16,6 +18,7 @@ import android.os.SystemClock
 import android.system.OsConstants
 import io.github.tigrino.bok.R
 import io.github.tigrino.bok.core.CheckResult
+import io.github.tigrino.bok.core.clean
 import io.github.tigrino.bok.core.interfaceError
 import io.github.tigrino.bok.core.isFullTunnel
 import io.github.tigrino.bok.core.mtuTooSmall
@@ -82,7 +85,19 @@ class BokVpnService : VpnService() {
 
     // This app is excluded from its own VPN, so its default network is the one below the VPN.
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
+        private var known: Pair<Network, Set<LinkAddress>>? = null
+
+        override fun onAvailable(network: Network) = rebind()
+
+        // The addresses can change without a change of the network.
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+            val now = network to properties.linkAddresses.toSet()
+            val before = known
+            known = now
+            if (before != null && before.first == network && before != now) rebind()
+        }
+
+        private fun rebind() {
             thread(name = "rebind") { Node.core.rebind() }
         }
     }
@@ -215,7 +230,7 @@ class BokVpnService : VpnService() {
             return null
         }
         log.add("connected")
-        thread(name = "await") { ended(run, Node.core.await()) }
+        thread(name = "await") { ended(run, Node.core.await()?.let(::clean)) }
         return null
     }
 
@@ -226,11 +241,10 @@ class BokVpnService : VpnService() {
             launching = true
         }
         try {
-            log.open().use { out ->
-                ParcelFileDescriptor.dup(out.fd).use { logFd ->
-                    // From detachFd on, the library owns the descriptor, also if it fails.
-                    return Node.core.start(network.config, network.keys, network.pki, tun.detachFd(), logFd.fd).orEmpty()
-                }
+            log.descriptor().use { logFd ->
+                // From detachFd on, the library owns the descriptor, also if it fails.
+                val error = Node.core.start(network.config, network.keys, network.pki, tun.detachFd(), logFd?.fd ?: -1)
+                return error?.let(::clean).orEmpty()
             }
         } finally {
             synchronized(lock) { launching = false }
