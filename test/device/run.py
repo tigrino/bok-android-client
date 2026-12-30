@@ -91,7 +91,7 @@ OTHER_DNS = Net("net-dns", [check_line("recheck", [], ["198.51.100.53"])])
 # Joining a network
 
 JOIN = "Join a network"
-RENEW = "Renew certificate"
+RENEW = "Renew with a request"
 DEVICE_NAME = "Name for this device"
 CREATE = "Create request"
 ASK = "Create a request"

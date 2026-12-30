@@ -8,7 +8,7 @@ nodes exchange look like random data, so that filters which search for known VPN
 find nothing to recognise.
 
 > **Status:** early development. The app connects to a Bok network and carries traffic in an
-> emulator. It has not been tested on real devices. No release has been published.
+> emulator and on one tablet. No release has been published.
 
 ## What it will do
 
@@ -46,7 +46,7 @@ considers, the known gaps and the remaining risks.
 
 There are two ways. *Join a network* in the app offers both.
 
-**Scan an invitation** (planned, needs a version of Bok that is not published yet). The administrator creates an invitation on a computer. The
+**Scan an invitation.** The administrator creates an invitation on a computer with `bok invite`. The
 phone scans it from the screen, the user sees what the network will carry, and joins. The invitation contains the private key of the
 phone, so nobody else may see it. For a phone in another place, it can be a file with a password.
 

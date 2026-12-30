@@ -607,9 +607,9 @@ class RequestStore(context: Context) {
 5. The page mentions that a request sent by mail or messenger shows the provider that Bok is used, and
    that the QR code avoids this.
 
-The home screen shows open requests. *Join a network* leads to the ways to join, *Renew
-certificate* always on the page of a network, since new network keys and a change of the CA arrive in the same
-way. The hints for `SOON` and `EXPIRED` lead there. If a request is already open, they lead to it.
+The home screen shows open requests. *Join a network* leads to the ways to join, *Renew with a
+request* always on the page of a network, since new network keys and a change of the CA arrive in the same
+way. The hints for `SOON` and `EXPIRED` lead there, and also mention a new invitation. If a request is already open, they lead to it.
 
 ### 9.4 Reply
 

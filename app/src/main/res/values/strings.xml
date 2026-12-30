@@ -43,8 +43,8 @@
     <string name="health_no_network">This device has no network connection</string>
     <string name="health_clock">Packets are refused because of their time. Switch on automatic date and time.</string>
     <string name="health_no_lighthouse">No lighthouse answers. Lighthouses help devices find each other. It may be down, this network may block the VPN, or the clock of this device may be wrong.</string>
-    <string name="certificate_soon">The certificate expires on %1$s. Renew it now, your administrator has to answer the request.</string>
-    <string name="certificate_expired">The certificate has expired on %1$s. Renew it, your administrator has to answer the request.</string>
+    <string name="certificate_soon">The certificate expires on %1$s. Ask your administrator for a new invitation, or renew it with a request.</string>
+    <string name="certificate_expired">The certificate has expired on %1$s. Ask your administrator for a new invitation, or renew it with a request.</string>
 
     <string name="ended">The VPN has ended: %1$s</string>
     <string name="crashed">It has crashed and could not be started again</string>
@@ -56,7 +56,7 @@
     <string name="error_not_restarted">It could not be started again after the update of the app</string>
     <string name="error_stopped">The node has stopped</string>
     <string name="error_storage">The storage of this device cannot be written. It may be full.</string>
-    <string name="error_changed">The network now carries something else than you have confirmed. Renew its certificate, or import it again.</string>
+    <string name="error_changed">The network now carries something else than you have confirmed. Ask your administrator for a new invitation, renew its certificate, or import it again.</string>
     <string name="error_missing">The network does not exist any more</string>
     <string name="error_not_confirmed">Android has not confirmed Bok as VPN app</string>
     <string name="error_not_saved">Nothing was stored. The storage of this device may be full.</string>
@@ -143,8 +143,8 @@
     <string name="scan_again">Scan again</string>
     <string name="join">Join</string>
     <string name="update">Update</string>
-    <string name="renew">Renew certificate</string>
-    <string name="renew_hint">Also for new network keys or other settings from your administrator.</string>
+    <string name="renew">Renew with a request</string>
+    <string name="renew_hint">Also for new network keys or other settings. A new invitation does the same: scan it with Join a network.</string>
     <string name="renewal_hint">This device creates new keys and a request. The administrator of the network answers it with a reply. The network can be used as before until then.</string>
     <string name="renewal_without_ca">This network was imported with its CA certificate inside the configuration, so its certificate cannot be renewed here. You can join the network as a new one instead.</string>
     <string name="renewal_gone">The network of this request does not exist any more or cannot be read. The request can only be discarded.</string>

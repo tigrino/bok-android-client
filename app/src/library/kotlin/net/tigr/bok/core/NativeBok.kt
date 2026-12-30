@@ -32,10 +32,8 @@ private object NativeBok : BokCore {
     override fun enrollOpen(state: String, reply: String, knownCa: String?) =
         Native.enrollOpen(state.toByteArray(), reply.toByteArray(), knownCa?.toByteArray()).text().orEmpty()
 
-    // TODO: call the library as soon as it has this function. Until then, inviteError() refuses every
-    // invitation before this is reached.
-    override fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?): String =
-        throw UnsupportedOperationException()
+    override fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?) =
+        Native.inviteOpen(invitation.toByteArray(), scanned, password?.toByteArray(), knownCa?.toByteArray()).text().orEmpty()
 
     private fun ByteArray?.text() = this?.toString(Charsets.UTF_8)
 }
@@ -55,4 +53,5 @@ private object Native {
     @JvmStatic external fun status(): ByteArray?
     @JvmStatic external fun enrollRequest(name: ByteArray): ByteArray?
     @JvmStatic external fun enrollOpen(state: ByteArray, reply: ByteArray, knownCa: ByteArray?): ByteArray?
+    @JvmStatic external fun inviteOpen(invitation: ByteArray, scanned: Boolean, password: ByteArray?, knownCa: ByteArray?): ByteArray?
 }
