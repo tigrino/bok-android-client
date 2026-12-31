@@ -894,7 +894,7 @@ kind 3 says that there is a new list. Other kinds are ignored.
 - **Android 10 and newer:** `DnsResolver.rawQuery`. It respects Private DNS and uses Android's cache of that network.
 - **Android 8 and 9, and on all versions names in `.local` and names without a dot:** `Network.getAllByName` for the types A and AAAA, with a TTL of 60 seconds. Unlike `rawQuery` it
   uses mDNS and the search domains of the network below, so `printer` is found there as without the VPN. Other types get an answer without content. Android then takes
-  care of encryption, retries and mDNS, and the app does not have to read messages from a foreign network. At most 32 of these run at once.
+  care of encryption, retries and mDNS, and the app does not have to read messages from a foreign network. At most 32 of these run at once, further ones wait.
 - Every query gets exactly one answer, after 10 seconds at the latest. At most 200 are open, because Android allows 256 for the whole app, and the node needs some
   for itself. A further one ends the oldest, which gets the empty answer. If new ones were refused instead, an app could block all others with a few names whose servers never answer.
 - **No answer lives longer than 60 seconds.** The library limits it. Android keeps the answers for the VPN and not for the network they come from, so a forged answer of a WLAN would otherwise go along into the

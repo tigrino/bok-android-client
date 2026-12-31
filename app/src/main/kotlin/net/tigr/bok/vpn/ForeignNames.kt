@@ -12,8 +12,8 @@ import androidx.annotation.RequiresApi
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledThreadPoolExecutor
-import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -33,6 +33,9 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
 
         /** Ends it when it takes too long. */
         var timeout: Future<*>? = null
+
+        /** Waits for one of the threads for lookups that block. */
+        var task: Runnable? = null
     }
 
     private val lock = Any()
@@ -50,7 +53,8 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
     }
 
     /** For lookups that block and cannot be cancelled. */
-    private val blocking = ThreadPoolExecutor(0, MAX_BLOCKING, IDLE_SECONDS, TimeUnit.SECONDS, SynchronousQueue())
+    private val blocking = ThreadPoolExecutor(MAX_BLOCKING, MAX_BLOCKING, IDLE_SECONDS, TimeUnit.SECONDS, LinkedBlockingQueue())
+        .apply { allowCoreThreadTimeOut(true) }
 
     init {
         thread(name = "names") {
@@ -120,10 +124,7 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
             open[number] = new
             same to oldest
         }
-        same?.let {
-            it.timeout?.cancel(false)
-            quietly(it.cancel::cancel)
-        }
+        same?.let(::release)
         oldest?.let { finish(it, EMPTY) }
         try {
             val network = below()
@@ -157,7 +158,8 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
     /** Knows mDNS and the search domains of the network, which the other way does not. */
     private fun askAddresses(network: Network, question: Question, asked: Open) {
         if (question.type != Question.A && question.type != Question.AAAA) return finish(asked, question.answer(emptyList()))
-        blocking.execute {
+        val task = Runnable {
+            if (!isOpen(asked)) return@Runnable
             val answer = try {
                 question.answer(network.getAllByName(question.name).asList())
             } catch (e: Throwable) {
@@ -165,15 +167,17 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
             }
             finish(asked, answer)
         }
+        synchronized(lock) { asked.task = task }
+        blocking.execute(task)
     }
+
+    private fun isOpen(asked: Open) = synchronized(lock) { open[asked.number] === asked }
 
     /** Sends the only answer to a query. Every further one is dropped. */
     private fun finish(asked: Open, answer: ByteArray) {
         synchronized(lock) {
             if (open[asked.number] !== asked) return
             open.remove(asked.number)
-            // Otherwise the tasks of answered queries would pile up.
-            asked.timeout?.cancel(false)
             // After the end, the number of the descriptor can belong to another file.
             if (!closed) quietly {
                 val content = if (answer.size <= MAX_ANSWER) answer else EMPTY
@@ -181,6 +185,14 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
                 Os.write(socket.fileDescriptor, packet, 0, packet.size)
             }
         }
+        release(asked)
+    }
+
+    /** Otherwise the tasks of answered queries would pile up. */
+    private fun release(asked: Open) {
+        val (timeout, task) = synchronized(lock) { asked.timeout to asked.task }
+        timeout?.cancel(false)
+        task?.let(blocking::remove)
         quietly(asked.cancel::cancel)
     }
 

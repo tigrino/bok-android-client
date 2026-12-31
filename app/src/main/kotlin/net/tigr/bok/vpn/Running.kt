@@ -41,6 +41,8 @@ data class Running(
             Running()
         } catch (e: IllegalArgumentException) {
             Running()
+        } catch (e: StackOverflowError) {
+            Running()
         }
     }
 }

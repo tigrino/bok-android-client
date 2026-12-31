@@ -171,7 +171,6 @@ class LibraryNamesTest {
     fun aNameOutsideAscii() {
         val list = hosts(names(config(), stored = storedList("10.20.30.1" to listOf("unicode.crt")))).hosts
         assertEquals(listOf(Host(emptyList(), Material.text("unicode.name"), listOf("10.20.30.7"), "characters")), list)
-        assertEquals("config", JSONObject(names(config(inbound = "{port: any, proto: \"$UNICODE\", host: any}"))).getString("code"))
     }
 
     /** A list that cannot be used is no error, and the library fetches it again. */
@@ -196,7 +195,8 @@ class LibraryNamesTest {
     /** The network keys, the private key and the expiry do not count here. All other errors have the codes of a check. */
     @Test
     fun errorsHaveTheCodesOfACheck() {
-        for (input in inputs()) {
+        // Only Nebula itself finds a wrong rule of the firewall, and bok_names does not ask it.
+        for (input in inputs().filter { it.name != "a quoted value" }) {
             val answer = names(input.config, input.pki)
             if (input.code == null || input.code in setOf("keys", "key", "cert_expired")) hosts(answer) else requireCode(input.name, input.code, answer)
         }

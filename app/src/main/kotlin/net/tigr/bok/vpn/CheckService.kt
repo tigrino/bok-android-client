@@ -5,10 +5,12 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import java.io.IOException
 import net.tigr.bok.core.createBok
 import net.tigr.bok.core.enrollError
 import net.tigr.bok.core.inviteError
 import net.tigr.bok.core.namesError
+import org.json.JSONException
 import org.json.JSONObject
 
 /** Runs in an isolated process, because nobody has accepted the configuration or the reply yet. */
@@ -17,10 +19,19 @@ class CheckService : Service() {
 
     private val binder = object : ICheck.Stub() {
         override fun names(input: ParcelFileDescriptor): ParcelFileDescriptor {
-            // Read before the return, so that the caller can write while it waits.
-            val o = JSONObject(input.receive(MAX_NAMES))
-            fun text(name: String) = if (o.isNull(name)) null else o.getString(name)
-            return send(refused(core.namesError()) ?: core.names(text("config").orEmpty(), text("pki"), text("names")))
+            val answer = try {
+                val o = JSONObject(input.receive(MAX_NAMES))
+                fun text(name: String) = if (o.isNull(name)) null else o.getString(name)
+                refused(core.namesError()) ?: core.names(text("config").orEmpty(), text("pki"), text("names"))
+            } catch (e: IOException) {
+                refused("the input cannot be read")
+            } catch (e: JSONException) {
+                refused("the input cannot be read")
+            } catch (e: StackOverflowError) {
+                // Android's parser has no limit for nested values.
+                refused("the input cannot be read")
+            }
+            return send(answer.orEmpty())
         }
 
         override fun check(config: String, keys: String, pki: String?): String =

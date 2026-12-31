@@ -7,6 +7,7 @@ import java.time.Instant
 import net.tigr.bok.core.BokCore
 import net.tigr.bok.core.CheckResult
 import net.tigr.bok.core.Dns
+import net.tigr.bok.core.Names
 import net.tigr.bok.core.Prefix
 import net.tigr.bok.core.createBok
 import net.tigr.bok.core.interfaceError
@@ -91,8 +92,11 @@ class LibraryTest {
             notAfter = result.notAfter,
             dns = null,
             warnings = emptyList(),
+            names = Names("bok", listOf("10.20.30.1"), listOf("bok"), emptyList()),
+            fingerprint = result.fingerprint,
         )
         assertEquals(expected, result)
+        assertTrue("${result.fingerprint}", Regex("[0-9a-f]{64}").matches(result.fingerprint.orEmpty()))
         val created = Instant.ofEpochSecond(Material.text("created").trim().toLong())
         val days = Duration.between(created, Instant.parse(result.notAfter)).toDays()
         assertTrue("valid for $days days", days in 364..366)
