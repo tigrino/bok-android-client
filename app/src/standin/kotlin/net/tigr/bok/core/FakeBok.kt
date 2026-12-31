@@ -108,10 +108,14 @@ private class FakeBok : BokCore {
             // The time is in seconds since 1970.
             (instruction(config, "valid-from")?.trim()?.toLong() ?: 0) > System.currentTimeMillis() / 1000 ->
                 refusal("cert_not_yet_valid")
+            (instruction(config, "valid-until")?.trim()?.toLong() ?: Long.MAX_VALUE) <= System.currentTimeMillis() / 1000 ->
+                refusal("cert_expired")
             else -> result(config)
         }
     }
 
+    // The groups of this device and of the others are "groups" and "groups_cut" in "certificate" of "#check" and in the entries of
+    // "#hosts". Without them, the stand-in is like a library before 1.2.0.
     // "#recheck" is the result for the service, and "#recheck-told" as well, but only while the test has set the property.
     private fun result(config: String): String =
         (if (isolated) null else instruction(config, "recheck-told")?.takeIf { told() } ?: instruction(config, "recheck"))
@@ -152,7 +156,11 @@ private class FakeBok : BokCore {
         val names = check.optJSONObject("names")
         val hosts = JSONArray()
         val fixed = names?.optJSONArray("hosts") ?: JSONArray()
-        for (i in 0 until fixed.length()) hosts.put(JSONObject(fixed.getJSONObject(i).toString()).put("certificate", JSONObject.NULL).put("problem", JSONObject.NULL))
+        for (i in 0 until fixed.length()) {
+            val host = JSONObject(fixed.getJSONObject(i).toString())
+            for (name in listOf("certificate", "problem", "groups", "groups_cut")) host.put(name, JSONObject.NULL)
+            hosts.put(host)
+        }
         if (names != null && devices != null) for (i in 0 until devices.length()) hosts.put(devices.get(i))
         val text = when {
             names == null || devices == null -> JSONObject.NULL

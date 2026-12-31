@@ -197,15 +197,22 @@ fun NetworkScreen(
     val connection = model.connection
     val current = connection.id == network.id
     var deleting by remember { mutableStateOf(false) }
-    var details by remember(network.id) { mutableStateOf<Details?>(null) }
+    var list by remember(network.id) { mutableStateOf<DeviceList?>(null) }
+    var examined by remember(network) { mutableStateOf<Examined?>(null) }
     var asking by remember { mutableStateOf<Checked?>(null) }
     var selected by remember { mutableStateOf<Device?>(null) }
-    LaunchedEffect(network, connection.running.lists) { model.details(network.id)?.let { details = it } }
-    val missing = current && connection.health == Health.CONNECTED && details?.let { it.hasNames == true && it.hosts.isNullOrEmpty() } == true
+    LaunchedEffect(network, connection.running.lists) {
+        model.devices(network.id)?.let { list = it }
+        // Once is enough, because a new list changes nothing in the stored network.
+        if (examined == null) examined = model.examineStored(network.id)
+    }
+    val hasNames = list?.hasNames ?: examined?.hasNames
+    val missing = current && connection.health == Health.CONNECTED && hasNames == true && list?.let { it.hosts.isNullOrEmpty() } == true
     LaunchedEffect(missing) { if (missing) model.fetchNames() }
     val status = connection.status
-    val devices = remember(details, status, current) {
-        devices(details?.hosts.orEmpty(), if (current) status.peers else emptyList(), network.addresses.orEmpty().map { it.substringBefore('/') })
+    val devices = remember(list, examined, status, current) {
+        val own = network.addresses.orEmpty().map { it.substringBefore('/') }
+        devices(list?.hosts.orEmpty(), if (current) status.peers else emptyList(), own, examined?.groups)
     }
     asking?.let { checked ->
         UseNamesQuestion(checked) { yes ->
@@ -225,9 +232,9 @@ fun NetworkScreen(
                 )
                 Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
                     connection.problem?.takeIf { it.id == network.id }?.let { ErrorText(it.text) }
-                    NamesNotice(connection, network, details?.offer?.let { offer -> { asking = offer } })
+                    NamesNotice(connection, network, examined?.offer?.let { offer -> { asking = offer } })
                     // Otherwise the notice offers it.
-                    if (!current) details?.offer?.let { offer ->
+                    if (!current) examined?.offer?.let { offer ->
                         Text(stringResource(R.string.names_possible))
                         TextButton({ asking = offer }) { Text(stringResource(R.string.use_names)) }
                     }
@@ -237,6 +244,7 @@ fun NetworkScreen(
                         Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
                     }
                     Text(stringResource(R.string.carries, network.routes.joinToString()))
+                    examined?.groups?.let { OwnGroups(it) }
                     // The notice says why it is not so at the moment.
                     if (!current || connection.running.off == null) network.agreed?.zone?.let { Text(stringResource(R.string.zone, it)) }
                     // With a fixed provider for Private DNS, these servers are not used.
@@ -251,10 +259,10 @@ fun NetworkScreen(
             }
             item {
                 Heading(stringResource(R.string.devices))
-                details?.let { known ->
+                list?.let { known ->
                     val text = when {
-                        known.hasNames == false -> R.string.network_without_names
-                        known.hosts.isNullOrEmpty() -> R.string.names_from_lighthouse
+                        hasNames == false -> R.string.network_without_names
+                        hasNames == true && known.hosts.isNullOrEmpty() -> R.string.names_from_lighthouse
                         else -> null
                     }
                     text?.let { Text(stringResource(it), Modifier.padding(horizontal = 16.dp)) }

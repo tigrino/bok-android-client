@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Instant
 import java.util.Base64
 import net.tigr.bok.core.BokCore
+import net.tigr.bok.core.Groups
 import net.tigr.bok.core.Parts
 import net.tigr.bok.core.Prefix
 import net.tigr.bok.core.ReplyResult
@@ -114,16 +115,16 @@ class LibraryInviteTest {
         val text = shown.firstNotNullOf { parts.add(it) }
         assertEquals(Real.shown, text)
         val opened = requireInvited("the joined parts", open(text))
-        requireContent(opened, "invited", "10.20.30.9")
+        requireContent(opened, "invited", "10.20.30.9", NO_GROUPS)
     }
 
     @Test
     fun theFileLeadsIntoTheNetwork() {
         val opened = requireInvited("the file", open(Real.file, scanned = false, password = Real.password))
-        requireContent(opened, "invited-file", "10.20.30.10")
+        requireContent(opened, "invited-file", "10.20.30.10", Material.groups("invite.file"))
     }
 
-    private fun requireContent(opened: ReplyResult.Opened, device: String, address: String) {
+    private fun requireContent(opened: ReplyResult.Opened, device: String, address: String, groups: Groups) {
         assertEquals("the template is sent unchanged", Material.text("phone.yml"), opened.config)
         assertEquals(keyLine(Base64.getDecoder().decode(Material.keys.trim().removePrefix("bok1:"))), opened.keys)
         assertEquals(Real.ca.trim(), JSONObject(opened.pki).getString("ca").trim())
@@ -135,6 +136,7 @@ class LibraryInviteTest {
         assertEquals(listOf(Prefix(address, 24)), valid.networks)
         assertEquals(listOf(Prefix("192.0.2.0", 24)), valid.routes)
         assertEquals(1300, valid.mtu)
+        assertEquals(groups, valid.groups)
     }
 
     /** Step 3 of section 9.7: the CA that came with the first invitation is known in the next one. */
@@ -382,7 +384,9 @@ class LibraryInviteIsolatedTest {
     fun theResultGoesIntoTheCheck() {
         val opened = requireInvited("the file", open(Invited("the file", Real.file, false, Real.password, null, null)))
         val checked = within(20, "check in the isolated process") { isolated.service.check(opened.config, opened.keys, opened.pki) }
-        assertEquals("invited-file", requireValid("the file", checked).deviceName)
+        val valid = requireValid("the file", checked)
+        assertEquals("invited-file", valid.deviceName)
+        assertEquals(Material.groups("invite.file"), valid.groups)
     }
 
     /** Close to the limit, 60000 characters. */

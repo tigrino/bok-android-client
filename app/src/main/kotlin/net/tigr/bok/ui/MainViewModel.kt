@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.Groups
 import net.tigr.bok.core.Health
 import net.tigr.bok.core.HealthTracker
 import net.tigr.bok.core.Host
@@ -75,11 +76,19 @@ data class Connection(
     val provider: String? = null,
 )
 
-/** What the page of a network shows besides the stored settings. */
-class Details(
+/** The devices of a network for its page. */
+class DeviceList(
     /** Null if the list could not be read. */
     val hosts: List<Host>?,
-    /** False if names are switched off in the configuration, null if that is not known. */
+    /** False if names are switched off in the configuration, null for a network from a version without names. */
+    val hasNames: Boolean?,
+)
+
+/** What the check of a stored network says, for its page. */
+class Examined(
+    /** The groups of this device, null if they are not known. */
+    val groups: Groups?,
+    /** Whether the configuration has names, null if that is not known. */
     val hasNames: Boolean?,
     /** For the question whether to use the names, or null if nothing has to be asked. */
     val offer: Checked?,
@@ -280,23 +289,35 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         } ?: Running()
     }
 
-    /** Returns null if the network cannot be read. */
-    suspend fun details(id: String): Details? {
-        // Its process must not create keys for a request while it works on names of others.
-        if (joining.busy) return null
-        val network = withContext(Dispatchers.IO) { (store.load(id) as? Loaded.Found)?.network } ?: return null
-        val examined = if (network.agreed == null) examine(network.config, network.keys, network.pki) else null
-        val valid = examined?.result as? CheckResult.Valid
+    /** Reads the list of devices. Returns null if that is not possible now. */
+    suspend fun devices(id: String): DeviceList? {
+        val network = stored(id) ?: return null
         val input = withContext(Dispatchers.IO) {
             JSONObject().put("config", network.config).put("pki", network.publicPki).put("names", namesStore.load(id)).toString()
         }
         val list = isolated { check -> HostList.parse(send(input).use(check::names).receive(MAX_NAMES)) }
-        return Details(
-            hosts = (list as? HostList.Hosts)?.hosts,
-            hasNames = if (network.agreed != null) network.agreed.zone != null else valid?.let { it.names != null },
-            offer = examined?.takeIf { valid != null && lookupsOff(valid, null, false) == LookupsOff.NOT_AGREED },
+        return DeviceList((list as? HostList.Hosts)?.hosts, network.agreed?.let { it.zone != null })
+    }
+
+    /**
+     * Checks a stored network. Returns null if that is not possible now or gives no answer. Not at the same time as [devices],
+     * because the private key must not be in one process with names of others.
+     */
+    suspend fun examineStored(id: String): Examined? {
+        val network = stored(id) ?: return null
+        val result = isolated { CheckResult.parse(it.check(network.config, network.keys, network.pki)) } ?: return null
+        val checked = judged(result)
+        val valid = checked.result as? CheckResult.Valid
+        return Examined(
+            groups = valid?.groups,
+            hasNames = valid?.let { it.names != null },
+            offer = checked.takeIf { network.agreed == null && valid != null && lookupsOff(valid, null, false) == LookupsOff.NOT_AGREED },
         )
     }
+
+    /** Null as well while keys for a request are created: their process must not work on names of others. */
+    private suspend fun stored(id: String): Network? =
+        if (joining.busy) null else withContext(Dispatchers.IO) { (store.load(id) as? Loaded.Found)?.network }
 
     /** The user looks at an empty list. The library asks only rarely by then, and not at all while the device sleeps. */
     suspend fun fetchNames() = withContext(Dispatchers.IO) {
@@ -369,6 +390,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     suspend fun examine(config: String, keys: String, pki: String?): Checked {
         val result = isolated { CheckResult.parse(it.check(config, keys, pki)) }
             ?: CheckResult.Invalid("internal", app.getString(R.string.check_crashed))
+        return judged(result)
+    }
+
+    /** What the app itself refuses, and what the network takes over. */
+    private suspend fun judged(result: CheckResult): Checked {
         val refused = withContext(Dispatchers.Default) { result is CheckResult.Valid && mtuTooSmall(result) }
         val next = if (refused) CheckResult.Invalid("config", app.getString(R.string.mtu_too_small)) else result
         return Checked(next, withContext(Dispatchers.Default) { (next as? CheckResult.Valid)?.let(::Takeover) })

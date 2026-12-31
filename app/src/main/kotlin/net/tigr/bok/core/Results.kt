@@ -34,6 +34,8 @@ sealed interface CheckResult {
         val names: Names? = null,
         /** The fingerprint of the certificate of this device. */
         val fingerprint: String? = null,
+        /** Null if the library does not report them. */
+        val groups: Groups? = null,
     ) : CheckResult {
         /** The addresses of the device as texts, with their length. */
         val addresses get() = networks.map { "${it.address}/${it.length}" }
@@ -69,6 +71,7 @@ sealed interface CheckResult {
                     warnings = o.listOrNull("warnings").limit(MAX_WARNINGS).texts().map(::clean),
                     names = o.objectOrNull("names")?.let(::names),
                     fingerprint = certificate.textOrNull("fingerprint")?.let(::clean),
+                    groups = groups(certificate),
                 )
             }
         } catch (e: JSONException) {

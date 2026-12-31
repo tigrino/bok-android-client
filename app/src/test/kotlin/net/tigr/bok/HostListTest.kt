@@ -255,4 +255,14 @@ class HostListTest {
         assertEquals(349536, text.length)
         assertEquals(text, storedNames("""{"node": "77aa", "stored": "$text"}""")!!.text)
     }
+
+    /** Section 14.3: an answer with more than 4 Mi characters is not read. */
+    @Test
+    fun anAnswerOverTheLimitIsNotRead() {
+        val limit = 4 * 1024 * 1024
+        val text = """{"node": "77aa", "stored": "boknames1:AA"}"""
+        fun padded(length: Int) = "{" + " ".repeat(length - text.length) + text.drop(1)
+        assertEquals(StoredNames("77aa", "boknames1:AA"), storedNames(padded(limit)))
+        assertNull(storedNames(padded(limit + 1)))
+    }
 }

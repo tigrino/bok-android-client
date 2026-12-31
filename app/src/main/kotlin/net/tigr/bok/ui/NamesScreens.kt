@@ -9,9 +9,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -25,16 +28,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.Bidi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
 import net.tigr.bok.core.Device
+import net.tigr.bok.core.Groups
 import net.tigr.bok.core.Health
 import net.tigr.bok.core.LookupsOff
 import net.tigr.bok.core.Peer
@@ -139,6 +148,9 @@ fun DeviceItem(device: Device, open: () -> Unit) = ListItem(
     supportingContent = {
         Column {
             Text(device.addresses.joinToString())
+            device.groups?.takeIf { it.names.isNotEmpty() }?.let {
+                Text(stringResource(R.string.groups_line, groupLine(it)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             device.problem?.let { Text(stringResource(problemText(it))) }
         }
     },
@@ -150,6 +162,53 @@ fun DeviceItem(device: Device, open: () -> Unit) = ListItem(
     },
     modifier = Modifier.clickable(onClick = open),
 )
+
+/** Enough for one line. Without the limit, a screen reader would read all groups of every device. */
+private const val MAX_LINE = 100
+
+@Composable
+private fun groupLine(groups: Groups): String {
+    val empty = stringResource(R.string.group_empty)
+    return remember(groups) {
+        val line = groups.names.asSequence().take(MAX_LINE).joinToString { isolated(it).ifBlank { empty } }
+        if (line.length > MAX_LINE) line.take(MAX_LINE).dropLastWhile(Char::isHighSurrogate) + "…" else line
+    }
+}
+
+/** Letters that are written from right to left must not change the order of the groups beside them. */
+private fun isolated(text: String) =
+    if (Bidi.requiresBidi(text.toCharArray(), 0, text.length)) "\u2068$text\u2069" else text
+
+private const val FIRST_GROUPS = 10
+
+/**
+ * Each group has a line of its own, because it can contain a comma. If it is long, it goes on beside its mark and not below, so that
+ * its end does not look like a text of the app.
+ */
+@Composable
+private fun GroupList(groups: Groups, @StringRes title: Int, @StringRes none: Int) {
+    // If something was left out, there are groups.
+    if (groups.names.isEmpty() && !groups.cut) return Text(stringResource(none))
+    var all by rememberSaveable(groups) { mutableStateOf(false) }
+    Text(stringResource(title))
+    for (name in if (all) groups.names else groups.names.take(FIRST_GROUPS)) Row {
+        // A screen reader would stop at each mark.
+        Text("•", Modifier.padding(horizontal = 8.dp).clearAndSetSemantics {})
+        // Not to be confused with a group that has this name.
+        if (name.isBlank()) Text(stringResource(R.string.group_empty), fontStyle = FontStyle.Italic) else Text(name)
+    }
+    if (!all && groups.names.size > FIRST_GROUPS) {
+        TextButton({ all = true }) { Text(stringResource(R.string.groups_all, groups.names.size)) }
+    }
+    if (groups.cut) Text(stringResource(R.string.groups_cut), style = MaterialTheme.typography.bodySmall)
+}
+
+/** The groups of this device, on which it depends which other devices let it in. */
+@Composable
+fun OwnGroups(groups: Groups) = Column {
+    GroupList(groups, R.string.own_groups, R.string.own_groups_none)
+    if (groups.names.isNotEmpty()) Text(stringResource(R.string.own_groups_hint), style = MaterialTheme.typography.bodySmall)
+}
 
 private fun problemText(problem: String): Int = when (problem) {
     "expired" -> R.string.device_expired
@@ -174,6 +233,7 @@ fun DeviceDialog(model: MainViewModel, network: Summary, device: Device, close: 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(4.dp)) {
                 Text(device.addresses.joinToString())
+                device.groups?.let { Column { GroupList(it, R.string.groups, R.string.groups_none) } }
                 device.name?.let { name ->
                     TextButton({ copy(context, name); close() }) { Text(stringResource(R.string.copy_name)) }
                 }

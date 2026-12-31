@@ -13,13 +13,16 @@ The keys of the CAs are deleted at the end. Files of an earlier run are replaced
     lighthouse.crt, .key        10.20.30.1
     expired.crt, future.crt     for phone.key, not valid any more and not valid yet
     unicode.crt, unicode.name   for phone.key, with a name outside ASCII
+    groups.crt                  for phone.key, with GROUPS: outside ASCII, with a space, one of more than 64 characters, and one twice
+    nas.crt                     for lighthouse.key, 10.20.30.5, with the groups NAS_GROUPS
+    groups.json                 the groups in groups.crt, nas.crt and in the certificate of invite.file, in their order
     other-ca.crt, other.crt     another CA, and its certificate for phone.key
     keys                        the network key
     phone.yml                   configuration of the phone, without certificates
     created                     time of the creation in seconds since 1970
     invite.parts, invite.txt    invitation for the device "invited", 10.20.30.9, as shown on the screen:
                                 the text of each QR code in a line, and the joined text
-    invite.file, .password      the same for the device "invited-file", 10.20.30.10, as protected file
+    invite.file, .password      the same for the device "invited-file", 10.20.30.10, with INVITED_GROUPS, as protected file
     many.names                  a stored list of names, as long as possible: devices in the lists of the lighthouses
                                 10.20.30.1 and 10.20.30.2, whose names make the longest answer of the library
     twin-ca.crt, twin.txt       another CA with the same name as that of the network, and an open
@@ -32,6 +35,7 @@ pseudo terminal, and the QR codes are read back from what it draws there.
 import base64
 import fcntl
 import hashlib
+import json
 import os
 import pty
 import re
@@ -51,6 +55,11 @@ DAY = 86400
 
 # Characters of two, three and four bytes in UTF-8.
 UNICODE_NAME = "Ger\u00e4t \u0436 \u20ac \U00020bb7 \U0001d11e"
+
+# bok-cert separates groups by commas, so a comma inside of a group is not possible here.
+GROUPS = ["phones", "B\u00fcro \u0436 \u20ac \U00020bb7", "two words", "long " + "\U00020bb7" * 70, "phones"]
+NAS_GROUPS = ["servers", "office", "backup"]
+INVITED_GROUPS = ["phones", "B\u00fcro 2"]
 
 PHONE = """\
 static_host_map:
@@ -321,7 +330,7 @@ def invitations(directory, cert, write):
     parts, text = invite(own, "-networks", "10.20.30.9/24", "invited", screen=True)
     write("invite.parts", "".join(part + "\n" for part in parts).encode())
     write("invite.txt", text.encode())
-    password = invite(own, "-networks", "10.20.30.10/24", "-file", "invite.file", "invited-file", screen=False)
+    password = invite(own, "-networks", "10.20.30.10/24", "-groups", ",".join(INVITED_GROUPS), "-file", "invite.file", "invited-file", screen=False)
     os.replace(os.path.join(own, "invite.file"), os.path.join(directory, "invite.file"))
     write("invite.password", password.encode())
     write("twin.txt", invite(twin, "-networks", "10.20.30.9/24", "invited", screen=True)[1].encode())
@@ -372,11 +381,14 @@ def create(directory):
     issue("phone", "10.20.30.7/24", "phone.crt", *phone)
     issue("lighthouse", "10.20.30.1/24", "lighthouse.crt", "-in-pub", "lighthouse.pub")
     issue(UNICODE_NAME, "10.20.30.7/24", "unicode.crt", *phone)
+    issue("phone", "10.20.30.7/24", "groups.crt", *phone, "-groups", ",".join(GROUPS))
+    issue("nas", "10.20.30.5/24", "nas.crt", "-in-pub", "lighthouse.pub", "-groups", ",".join(NAS_GROUPS))
     issue("phone", "10.20.30.7/24", "other.crt", *phone, ca="other-ca")
     issue("phone", "10.20.30.7/24", "expired.crt", "-duration", "1s", *phone)
     move_times(os.path.join(directory, "phone.crt"), os.path.join(directory, "future.crt"),
                os.path.join(directory, "ca.key"), created + 60 * DAY, created + 90 * DAY)
     write("unicode.name", UNICODE_NAME.encode())
+    write("groups.json", json.dumps({"groups.crt": GROUPS, "nas.crt": NAS_GROUPS, "invite.file": INVITED_GROUPS}).encode())
     write("many.names", many_names(directory, issue))
     write("keys", program("bok", "keygen"))
     write("phone.yml", PHONE.encode())

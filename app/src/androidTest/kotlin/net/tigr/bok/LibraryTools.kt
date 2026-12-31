@@ -12,9 +12,13 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.Groups
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+
+/** Section 14.1: a certificate without groups. Null would mean that they are not known. */
+val NO_GROUPS = Groups(emptyList(), false)
 
 /** The files of test/device/make-network on the device. A missing one is a failure. */
 object Material {
@@ -36,6 +40,14 @@ object Material {
         cert?.let { o.put("cert", text(it)) }
         key?.let { o.put("key", text(it)) }
         return o.toString()
+    }
+
+    /** What the library reports of the groups in this file, section 14.1: at most 64 characters of each. */
+    fun groups(file: String): Groups {
+        val list = JSONObject(text("groups.json")).getJSONArray(file)
+        val names = List(list.length()) { list.getString(it) }
+        val shown = names.map { if (it.codePointCount(0, it.length) <= 64) it else it.substring(0, it.offsetByCodePoints(0, 64)) }
+        return Groups(shown, shown != names)
     }
 
     /** The same texts as a section of the configuration. */

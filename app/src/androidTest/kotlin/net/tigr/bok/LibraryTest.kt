@@ -94,12 +94,24 @@ class LibraryTest {
             warnings = emptyList(),
             names = Names("bok", listOf("10.20.30.1"), listOf("bok"), emptyList()),
             fingerprint = result.fingerprint,
+            groups = NO_GROUPS,
         )
         assertEquals(expected, result)
         assertTrue("${result.fingerprint}", Regex("[0-9a-f]{64}").matches(result.fingerprint.orEmpty()))
         val created = Instant.ofEpochSecond(Material.text("created").trim().toLong())
         val days = Duration.between(created, Instant.parse(result.notAfter)).toDays()
         assertTrue("valid for $days days", days in 364..366)
+    }
+
+    /** Section 14.1. The other certificate shows that each result has its own groups. */
+    @Test
+    fun groupsAreReported() {
+        val phone = valid("the phone", config(), pki = Material.pki(cert = "groups.crt"))
+        assertEquals(Material.groups("groups.crt"), phone.groups)
+        assertEquals("a long group", true, phone.groups!!.cut)
+        val nas = valid("the NAS", config(), pki = Material.pki(cert = "nas.crt", key = "lighthouse.key"))
+        assertEquals(Material.groups("nas.crt"), nas.groups)
+        assertEquals("exactly as in the certificate", false, nas.groups!!.cut)
     }
 
     @Test

@@ -118,6 +118,7 @@ class LibraryNamesIsolatedTest {
         requireSame("an unusable list", config(), names = UNICODE)
         requireSame("no pki", config(extra = Material.pkiSection()), pki = null)
         requireSame("a name outside ASCII", config(), names = storedList("10.20.30.1" to listOf("unicode.crt")))
+        requireSame("groups", config(), names = storedList("10.20.30.1" to listOf("groups.crt", "nas.crt")))
         requireAlive()
     }
 

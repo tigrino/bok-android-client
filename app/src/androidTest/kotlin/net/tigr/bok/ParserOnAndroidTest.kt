@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import net.tigr.bok.core.Agreement
 import net.tigr.bok.core.CheckResult
 import net.tigr.bok.core.FixedName
+import net.tigr.bok.core.Groups
 import net.tigr.bok.core.Host
 import net.tigr.bok.core.HostList
 import net.tigr.bok.core.LookupsOff
@@ -231,6 +232,47 @@ class ParserOnAndroidTest {
         assertEquals(Host(listOf("nas.bok"), "nas", listOf("10.20.30.5"), null), hosts.last())
         assertTrue("$hosts", hosts.none { it.certificate == null })
         assertNull((HostList.parse("""{"zones": null, "hosts": [$good]}""") as HostList.Hosts).zone)
+    }
+
+    // --- groups, section 14.1
+
+    /** The groups in both places. Neither the result nor the entry may be lost. */
+    private fun groupsOf(groups: String, cut: String): List<Groups?> {
+        val fields = """"groups": $groups, "groups_cut": $cut"""
+        val check = CheckResult.parse(result(certificate = """{"name": "phone", "not_after": "2027-12-01T00:00:00Z", $fields}"""))
+        val list = HostList.parse("""{"zones": ["bok"], "hosts": [{"names": ["nas.bok"], "certificate": "nas", "addrs": ["10.20.30.5"], $fields}]}""")
+        assertTrue("$fields gave $check", check is CheckResult.Valid)
+        assertTrue("$fields gave $list", list is HostList.Hosts)
+        return listOf((check as CheckResult.Valid).groups, (list as HostList.Hosts).hosts.single().groups)
+    }
+
+    @Test
+    fun groupsAreNotConverted() {
+        fun both(expected: Groups?, groups: String, cut: String) = assertEquals("$groups, $cut", listOf(expected, expected), groupsOf(groups, cut))
+        both(Groups(listOf("a", "", "a", "null", "5"), false), """["a", "", "a", "null", "5"]""", "false")
+        both(Groups(emptyList(), false), "[]", "false")
+        for (wrong in listOf("null", "5", "true", "\"a\"", "\"[]\"", "{}")) both(null, wrong, "false")
+        for (wrong in listOf("null", "5", "1.5", "true", "[]", "{}")) both(Groups(listOf("a", "b"), true), """["a", $wrong, "b"]""", "false")
+        for (cut in listOf("null", "true", "0", "\"false\"", "\"\"", "[]")) both(Groups(listOf("a"), true), """["a"]""", cut)
+    }
+
+    /** The number 5 must not become the certificate "5". */
+    @Test
+    fun aCertificateThatIsNoTextHasNoGroups() {
+        for (certificate in listOf("null", "5", "true", "{}")) {
+            val list = HostList.parse(
+                """{"zones": ["bok"], "hosts": [{"names": ["nas.bok"], "certificate": $certificate, "addrs": ["10.20.30.5"], "groups": ["a"], "groups_cut": false}]}""",
+            )
+            assertEquals(certificate, HostList.Hosts("bok", listOf(Host(listOf("nas.bok"), null, listOf("10.20.30.5"), null))), list)
+        }
+    }
+
+    @Test
+    fun groupsAreCleaned() {
+        for (code in listOf("0000", "0009", "000a", "0085", "00ad", "200b", "2028", "202e", "feff")) {
+            val expected = Groups(listOf("a b"), true)
+            assertEquals("U+$code", listOf(expected, expected), groupsOf("""["a\u${code}b"]""", "false"))
+        }
     }
 
     @Test

@@ -49,8 +49,8 @@ class LibraryNamesTest {
     private val publicPki by lazy { Material.pki(key = null) }
     private val resources = mutableListOf<AutoCloseable>()
 
-    private val lighthouse = Host(listOf("lighthouse.bok"), "lighthouse", listOf("10.20.30.1"), null)
-    private val phone = Host(listOf("phone.bok"), "phone", listOf("10.20.30.7"), null)
+    private val lighthouse = Host(listOf("lighthouse.bok"), "lighthouse", listOf("10.20.30.1"), null, NO_GROUPS)
+    private val phone = Host(listOf("phone.bok"), "phone", listOf("10.20.30.7"), null, NO_GROUPS)
     private val both by lazy { storedList("10.20.30.1" to listOf("lighthouse.crt", "phone.crt")) }
 
     @Before
@@ -166,11 +166,37 @@ class LibraryNamesTest {
         assertEquals(fixed + lighthouse + phone, list)
     }
 
+    /** Section 14.1: from a stored list and from a node. Fixed names have no certificate, so nothing is known about them. */
+    @Test
+    fun everyDeviceHasItsOwnGroups() {
+        val expected = mapOf(
+            "nas.bok" to Material.groups("nas.crt"), "lighthouse.bok" to NO_GROUPS, "phone.bok" to Material.groups("groups.crt"),
+            "camera.bok" to null, "printer.bok" to null,
+        )
+        fun requireGroups(what: String, answer: String) =
+            assertEquals(what, expected, hosts(answer).hosts.associate { it.names.single() to it.groups })
+        val stored = storedList("10.20.30.1" to listOf("nas.crt", "lighthouse.crt", "groups.crt"))
+        val config = config(extra = FIXED_NAMES)
+        requireGroups("a stored list", names(config, stored = stored))
+        runNode(stored, config)
+        requireGroups("a node", names(null, null, null))
+    }
+
+    /** "An entry of hosts describes exactly one certificate": two of the same device, one of them without groups. */
+    @Test
+    fun groupsOfTwoCertificatesAreNotPutTogether() {
+        val stored = storedList("10.20.30.1" to listOf("phone.crt", "groups.crt", "nas.crt"))
+        val found = hosts(names(config(), stored = stored)).hosts
+        val phones = found.filter { it.certificate == "phone" }
+        assertTrue("$found", phones.isNotEmpty() && phones.all { it.groups == NO_GROUPS || it.groups == Material.groups("groups.crt") })
+        assertEquals(Material.groups("nas.crt"), found.single { it.certificate == "nas" }.groups)
+    }
+
     /** Characters of two, three and four bytes pass in both directions. */
     @Test
     fun aNameOutsideAscii() {
         val list = hosts(names(config(), stored = storedList("10.20.30.1" to listOf("unicode.crt")))).hosts
-        assertEquals(listOf(Host(emptyList(), Material.text("unicode.name"), listOf("10.20.30.7"), "characters")), list)
+        assertEquals(listOf(Host(emptyList(), Material.text("unicode.name"), listOf("10.20.30.7"), "characters", NO_GROUPS)), list)
     }
 
     /** A list that cannot be used is no error, and the library fetches it again. */

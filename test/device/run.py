@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the installed app of the build type "standin" from outside: as a user of the screens,
-and as an observer of the device. They follow doc/DESIGN.md, sections 5, 6, 8, 9 and 13.
+and as an observer of the device. They follow doc/DESIGN.md, sections 5, 6, 8, 9, 13 and 14.
 
     run.py SERIAL             the usual tests
     run.py SERIAL --all       also the slower and less important ones
@@ -79,6 +79,15 @@ PROBLEMS = {
 }
 FINGERPRINT = "ab" * 32
 
+# Groups, section 14.2
+OWN_GROUPS = "Groups of this device:"
+OWN_NO_GROUPS = "This device is in no groups. Computers that only let in certain groups will not answer it."
+GROUPS_HINT = "Other devices can use groups to decide whom they let in. Only your administrator can change them"
+GROUPS = "Groups:"
+NO_GROUPS = "No groups"
+GROUPS_CUT = "Not shown exactly as in the certificate"
+SHOW_ALL = "Show all %d groups"
+
 FULL_CHECK = {
     "certificate": {"name": "full-phone", "not_after": "2031-06-15T12:00:00Z"},
     "networks": ["10.20.30.4/24"],
@@ -95,8 +104,9 @@ def names_of(zone="bok", servers=("10.20.30.1",), search=None, **hosts):
             "hosts": [{"names": ["%s.%s" % (name, zone)], "addrs": [address]} for name, address in hosts.items()]}
 
 
-def check_line(word, routes, dns=(), mtu=1300, names=None):
-    """An instruction for the stand-in, with a result like its default but for these values. dns: servers, or the whole field."""
+def check_line(word, routes, dns=(), mtu=1300, names=None, groups=None, cut=False):
+    """An instruction for the stand-in, with a result like its default but for these values. dns: servers, or the whole field.
+    Without groups, the result is that of a library before 1.2.0."""
     result = {
         "certificate": {"name": "stand-in", "not_after": "2030-01-01T00:00:00Z"},
         "networks": ["10.20.30.3/24"],
@@ -108,6 +118,8 @@ def check_line(word, routes, dns=(), mtu=1300, names=None):
     if names:
         result["names"] = names
         result["certificate"]["fingerprint"] = FINGERPRINT
+    if groups is not None:
+        result["certificate"].update(groups=groups, groups_cut=cut)
     return "#%s %s" % (word, json.dumps(result, separators=(",", ":")))
 
 
@@ -119,10 +131,10 @@ class Net:
         self.confirm = confirm
 
 
-def named(name, *lines, confirm=(), dns=(), address="10.20.30.3/24", **names):
+def named(name, *lines, confirm=(), dns=(), address="10.20.30.3/24", groups=None, cut=False, **names):
     """A network with names. names: as for names_of, or names=None for a network without."""
     names = names_of(**names) if "names" not in names else names["names"]
-    return Net(name, [check_line("check", [], dns, names=names).replace("10.20.30.3/24", address), *lines], address, confirm)
+    return Net(name, [check_line("check", [], dns, names=names, groups=groups, cut=cut).replace("10.20.30.3/24", address), *lines], address, confirm)
 
 
 ALPHA = Net("net-alpha", ["# " + CONFIG_MARK])
@@ -152,9 +164,10 @@ INTERNAL = named("net-internal", zone="internal")
 TOLD = named("net-told", check_line("recheck-told", ["198.51.100.0/24"], names=names_of()))
 
 
-def device_of(name, address, certificate=None, problem=None):
-    """An entry of a list of names. name is complete, or None."""
-    return {"names": [name] if name else [], "certificate": certificate or name, "addrs": [address], "problem": problem}
+def device_of(name, address, certificate=None, problem=None, groups=None, cut=False):
+    """An entry of a list of names. name is complete, or None. Without groups, it is that of a library before 1.2.0."""
+    known = {} if groups is None else {"groups": groups, "groups_cut": cut}
+    return {"names": [name] if name else [], "certificate": certificate or name, "addrs": [address], "problem": problem, **known}
 
 
 def hosts_line(*hosts):
@@ -178,6 +191,38 @@ SHOWN = named(
     status_line(("lighthouse", "10.20.30.1", "direct"), ("nas", "10.20.30.5", "direct"), ("tv", "10.20.30.6", "relay"),
                 ("visitor", "10.20.30.77", "direct"), ("camera", "10.20.30.8", "direct")),
     camera="10.20.30.8")
+
+# Groups. The service gets others than the page, which must not matter.
+IN_GROUPS = Net("net-in-groups", [check_line("check", ["192.0.2.0/24"], groups=["phones, tablets", "office"], cut=True),
+                                  check_line("recheck", ["192.0.2.0/24"], groups=["changed"])])
+# Its check takes long, the list of names does not.
+IN_NONE = named("net-in-none", "#check-delay 6", groups=[], printer="192.0.2.10")
+MANY_GROUPS = ["many-%d-%s" % (number, "x" * 30) for number in range(12)]
+HEBREW = "\u05d0\u05d1\u05d2"  # Written from right to left.
+# A name -> its groups in the choice for the device, None if nothing is said, and whether they are cut.
+DEVICE_GROUPS = {
+    "some.bok": (["servers, backup", "office"], False),
+    "many.bok": (MANY_GROUPS, False),
+    "none.bok": ([], False),
+    "odd.bok": (["(empty)", "(empty)", HEBREW], True),
+    "gone.bok": ([], True),
+    "phone.bok": (["present"], False),
+    "old.bok": (None, False),
+    "camera.bok": (None, False),
+    "visitor": (None, False),
+}
+GROUPS_LIST = named(
+    "net-groups-list",
+    hosts_line(device_of("some.bok", "10.20.30.11", groups=["servers, backup", "office"]),
+               device_of("many.bok", "10.20.30.12", groups=MANY_GROUPS),
+               device_of("none.bok", "10.20.30.13", groups=[]),
+               device_of("odd.bok", "10.20.30.14", groups=["", "  ", HEBREW], cut=True),
+               device_of("gone.bok", "10.20.30.15", groups=[], cut=True),
+               # This device, with its previous certificate.
+               device_of("phone.bok", "10.20.30.3", "stand-in", groups=["previous"], cut=True),
+               device_of("old.bok", "10.20.30.16")),
+    status_line(("lighthouse", "10.20.30.1", "direct"), ("visitor", "10.20.30.77", "direct")),
+    groups=["present"], camera="10.20.30.18")
 
 # Joining a network
 
@@ -3373,6 +3418,185 @@ def test_names_invite(app):
     check(found == (["10.20.30.1"], ["example.org"]), "servers and domains: %s, %s" % found)
 
 
+# Groups
+
+
+def group_nodes(screen, heading):
+    """The texts of the groups below this heading, or None without it. Their marks are not among the texts, because screen readers
+    skip them. But they take up space, so groups begin further right than the heading and what follows. Buttons can be tapped."""
+    nodes = [n for n in screen.nodes if n.text.strip() and "EditText" not in n.kind]
+    begin = next((i for i, n in enumerate(nodes) if n.text.strip() == heading), None)
+    if begin is None:
+        return None
+    groups = []
+    for node in nodes[begin + 1:]:
+        if node.left <= nodes[begin].left or any(c.clickable for c in node.chain()):
+            break
+        check(node.top >= (groups or [nodes[begin]])[-1].bottom, "the group %s has no line of its own" % node.text)
+        groups.append(node)
+    return groups
+
+
+def group_texts(screen, heading):
+    groups = group_nodes(screen, heading)
+    return None if groups is None else [n.text for n in groups]
+
+
+def first_groups(app, wanted, cut=False, heading=OWN_GROUPS):
+    """The screen shows the first 10 of these groups, and says whether they are cut and whether there are more. Returns the screen."""
+    screen = app.seek(lambda s: group_nodes(s, heading) is not None, "the heading " + heading)
+    found = group_texts(screen, heading)
+    check(found == wanted[:10], "groups %s instead of %s" % (found, wanted[:10]))
+    none = OWN_NO_GROUPS if heading == OWN_GROUPS else NO_GROUPS
+    check(not screen.says(none), "the heading for groups, and: " + none)
+    if cut:
+        app.see(GROUPS_CUT)
+    else:
+        check(not screen.says(GROUPS_CUT), "the screen claims: " + GROUPS_CUT)
+    if len(wanted) > 10:
+        app.see(SHOW_ALL % len(wanted))
+    else:
+        check(not screen.says("Show all"), "%d groups, but not all are shown" % len(wanted))
+    return screen
+
+
+def see_groups(app, wanted, cut=False, heading=OWN_GROUPS):
+    """The screen shows exactly these groups, those after the first 10 after a tap. Returns the screen."""
+    screen = first_groups(app, wanted, cut, heading)
+    if len(wanted) > 10:
+        app.press(SHOW_ALL % len(wanted))
+        screen = app.seek(lambda s: group_texts(s, heading) == wanted, "all %d groups after the tap" % len(wanted))
+    return screen
+
+
+def no_word_of_groups(screen):
+    return not any(screen.says(text) for text in (OWN_GROUPS, OWN_NO_GROUPS, GROUPS_HINT, GROUPS_CUT))
+
+
+def test_groups_import(app):
+    """14.2: the import shows the groups of this device, that there are none, or nothing if they are not known. Nothing to confirm."""
+    def result(first=False, **fields):
+        return import_result(app, check_line("check", [], names=names_of(), **fields), first=first)
+
+    device = app.device
+    result(groups=[], first=True)
+    screen = app.see(OWN_NO_GROUPS)
+    check(group_nodes(screen, OWN_GROUPS) is None and not screen.says(GROUPS_CUT), "the page says more than that there are no groups")
+    check(screen.usable("Save") and not any(n.checkable for n in screen.nodes), "a device without groups needs a confirmation")
+    result(groups=[], cut=True)
+    see_groups(app, [], cut=True)
+    result()
+    screen = app.see(BARE % "bok")
+    check(screen.usable("Save") and no_word_of_groups(screen), "groups that are not known: " + " | ".join(screen.texts())[:600])
+
+    # So many that the page becomes longer than the screen. The longest text comes last, because deleting it takes long.
+    more = ["g%d" % number for number in range(75)]
+    wanted = ["phones, tablets", "office", "(empty)", "(empty)", "office", *more]
+    result(groups=["phones, tablets", "office", "", "   ", "office", *more])
+    first_groups(app, wanted)
+    app.see(GROUPS_HINT)
+    before = group_nodes(app.press(SHOW_ALL % len(wanted)), OWN_GROUPS)
+    check(before, "the first group and the button are not on the screen together")
+    # Without scrolling, and not only for a moment.
+    device.wait_screen(lambda s: len(group_nodes(s, OWN_GROUPS) or []) > 10, 6, "more groups below the first ones, which stay in place")
+    time.sleep(1)
+    after = group_nodes(device.screen(), OWN_GROUPS)
+    check(after and after[0].text == wanted[0] and abs(after[0].top - before[0].top) <= 2, "the tap has moved the page")
+    check([n.text for n in after] == wanted[:len(after)], "wrong groups after the tap: %s" % [n.text for n in after])
+    app.seek(lambda s: any(n.text == wanted[-1] for n in s.nodes), "the last group")
+    app.seek(lambda s: s.usable("Save"), "Save after all groups were shown")
+
+
+def test_groups_join(app):
+    """14.2: reply and invitation show the groups before anything is stored. Invisible characters are replaced, and the page says so."""
+    device = app.device
+    app.open_join(app.with_networks())
+    app.create_request()
+    before = app.ids()
+    app.type_code(CODE)
+    ten = ["phones, tablets", *("g%d" % number for number in range(9))]
+    app.open_reply(reply(check_line("check", [], groups=ten), network=SENT_NAME))
+    see_groups(app, ten)
+    app.see(GROUPS_HINT)
+    check(app.ids() == before, "something was stored before Save")
+    app.store()
+    home = app.leave()
+    before = app.ids()
+    # The third one consists of spaces: U+00A0 and U+2003.
+    line = check_line("check", [], groups=["line\nbreak", "turn\u202eed", "\u00a0\u2003", *ten[1:]])
+    app.invited(home, invitation(line, network=INVITED.name))
+    see_groups(app, ["line break", "turn ed", "(empty)", *ten[1:]], cut=True)
+    screen = app.seek(lambda s: s.usable("Join"), "Join without a confirmation")
+    check(not any(n.checkable for n in screen.nodes), "there is a check box")
+    check(app.ids() == before and not device.tuns(), "something was stored before Join")
+
+
+def test_groups_page(app):
+    """14.2: the page of a network shows the groups of this device without a connection, also for a network of 1.0.0, and with one."""
+    device = app.device
+    app.with_old(IN_GROUPS, others=(IN_NONE, ALPHA))
+    app.open_page(IN_GROUPS)
+    screen = see_groups(app, ["phones, tablets", "office"], cut=True)
+    app.see(GROUPS_HINT)
+    check(screen.label("192.0.2.0/24").top < screen.label(OWN_GROUPS).top, "the groups are above what the network carries")
+    app.leave()
+    app.open_devices(IN_NONE)
+    screen = device.wait_screen(lambda s: s.row("printer.bok"), 15, "the list of devices")
+    check(no_word_of_groups(screen), "the list has waited for the check of the network")
+    screen = app.see(OWN_NO_GROUPS)
+    check(group_nodes(screen, OWN_GROUPS) is None and not screen.says(GROUPS_CUT), "the page says more than that there are no groups")
+    app.leave()
+    app.open_page(ALPHA)
+    app.see(WITHOUT_NAMES)
+    stays(lambda: no_word_of_groups(device.screen()), 5, "the page mentions groups that are not known")
+    # Other groups than at the import do not lead to a refusal.
+    app.connect(IN_GROUPS, app.leave())
+    device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+    app.open_page(IN_GROUPS)
+    see_groups(app, ["phones, tablets", "office"], cut=True)
+
+
+def test_groups_devices(app):
+    """14.1, 14.2: groups in one line of the list, and all in the choice for a device. This device has those of its own certificate."""
+    device = app.device
+    app.connect(GROUPS_LIST, app.with_networks(GROUPS_LIST))
+    app.wait_list(GROUPS_LIST)
+    app.open_devices(GROUPS_LIST)
+    app.seek(lambda s: s.row("some.bok") and s.row("visitor"), "the devices of the list and the connected one")
+    # They come with the check, after the list.
+    app.seek(lambda s: "present" in (s.row("phone.bok") or ""), "the groups of this device in the list")
+
+    heights = {}
+    for name, (groups, _) in DEVICE_GROUPS.items():
+        screen = app.seek(lambda s: s.row(name, whole=True), "all of the device %s on the page" % name)
+        text = screen.row(name, whole=True)
+        check(GROUPS_CUT.lower() not in text and NO_GROUPS.lower() not in text, "%s: the list says too much: %s" % (name, text))
+        check("previous" not in text, "this device has the groups of its previous certificate: " + text)
+        if groups:
+            check(GROUPS.lower() in text and groups[0] in text, "%s: groups are missing: %s" % (name, text))
+        else:
+            check("groups" not in text, "%s: the list mentions groups: %s" % (name, text))
+        if name == "odd.bok":
+            check("\u2068%s\u2069" % HEBREW in text, "a group from right to left is not enclosed: %s" % ascii(text))
+        entry = next(c for n in screen.nodes if n.names(name) for c in n.chain() if c.clickable)
+        heights[name] = entry.bottom - entry.top
+        if name == "many.bok":
+            line = next((n.text for n in screen.nodes if entry in n.chain() and n.text.startswith(GROUPS + " ")), "")
+            found = re.fullmatch(r"(.*?)\s*(\u2026|\.\.\.)", line[len(GROUPS) + 1:])
+            check(found and len(found.group(1)) <= 100, "no ellipsis after 100 characters at the latest: " + line)
+    check(abs(heights["many.bok"] - heights["some.bok"]) <= 2, "many groups need more than one line: %s" % heights)
+
+    for name, (groups, cut) in DEVICE_GROUPS.items():
+        screen = app.tap_device(name)
+        if groups or cut:
+            see_groups(app, groups, cut, GROUPS)
+        else:
+            check(group_nodes(screen, GROUPS) is None and not screen.says(GROUPS_CUT), "%s: the choice claims groups" % name)
+            check(screen.says(NO_GROUPS) == (groups == []), "%s: wrong about %s: %s" % (name, NO_GROUPS, " | ".join(screen.texts())[:600]))
+        device.shell("input keyevent KEYCODE_BACK")
+        device.wait_screen(lambda s: not s.button(COPY_ADDRESS), 5, "the choice is closed")
+
+
 # Choice for a device
 
 
@@ -3766,6 +3990,31 @@ def test_names_refused_others(app):
             raise Fail("%s: %s" % (net.name, error)) from None
 
 
+def test_groups_expired(app):
+    """13.5, 14.2: if the check refuses a network of 1.0.0, its page says nothing about groups, nor whether it has names."""
+    device = app.device
+
+    def clock():
+        return int(device.shell("date +%s"))
+
+    end = clock() + 100
+    net = Net("net-expiring", [check_line("check", [], groups=["office"]), "#valid-until %d" % end])
+    app.with_old(net)
+    app.open_page(net)
+    if clock() > end - 10:
+        raise Skip("the device is too slow, the certificate expires too early")
+    see_groups(app, ["office"])
+    app.leave()
+    wait_until(lambda: clock() > end, 110, "the certificate has expired", 1)
+    app.open_page(net)
+
+    def silent():
+        screen = device.screen()
+        return no_word_of_groups(screen) and not screen.says(WITHOUT_NAMES) and not screen.says(FROM_LIGHTHOUSE)
+
+    stays(silent, 6, "the page says something about groups or names that is not known")
+
+
 USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, test_check_crash,
          test_full_tunnel, test_start_error, test_node_error, test_replace, test_replace_refused,
          test_quick_toggling, test_slow_start, test_replace_starting, test_crash_in_foreground,
@@ -3777,6 +4026,7 @@ USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, 
          test_names_import, test_names_connect, test_names_without_servers, test_names_old, test_use_names,
          test_private_dns_before, test_private_dns_changes, test_names_list, test_names_page, test_names_two,
          test_names_crash, test_names_secrets, test_names_refused, test_names_reply, test_names_invite,
+         test_groups_import, test_groups_join, test_groups_page, test_groups_devices,
          test_device_copy, test_browser, test_browser_conditions]
 MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_discard,
         test_disconnect_while_waiting, test_notification_action,
@@ -3790,7 +4040,8 @@ MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_d
         test_names_import_zones, test_names_without_dns, test_names_old_others, test_use_names_off,
         test_private_dns_flip, test_private_dns_refused, test_private_dns_waiting, test_names_later, test_names_rate,
         test_names_not_stored, test_names_deleted, test_names_many, test_browser_lookups_off, test_browser_excluded,
-        test_browser_other_zone, test_names_refused_others]
+        test_browser_other_zone, test_names_refused_others,
+        test_groups_expired]
 SLOWEST = [test_reboot]
 
 

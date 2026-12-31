@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Instant
 import java.util.Base64
 import net.tigr.bok.core.BokCore
+import net.tigr.bok.core.Groups
 import net.tigr.bok.core.Prefix
 import net.tigr.bok.core.ReplyResult
 import net.tigr.bok.core.RequestResult
@@ -304,6 +305,7 @@ class LibraryEnrollTest {
             assertEquals(false, opened.known)
             val valid = requireValid(name, check(opened))
             assertEquals(name, valid.deviceName)
+            assertEquals("the group in EnrollTools.kt", Groups(listOf("phones"), false), valid.groups)
             assertEquals(listOf(Prefix("10.20.30.7", 24)), valid.networks)
             assertEquals(1300, valid.mtu)
         }

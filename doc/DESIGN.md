@@ -133,7 +133,8 @@ data class Dns(val servers: List<String>, val searchDomains: List<String>, val m
 sealed interface CheckResult {
     data class Valid(val networks: List<Prefix>, val routes: List<Prefix>, val mtu: Int,
         val deviceName: String, val notAfter: String, val dns: Dns?, val warnings: List<String>,
-        val names: Names? = null, val fingerprint: String? = null) : CheckResult    // section 13.7
+        val names: Names? = null, val fingerprint: String? = null,                 // section 13.7
+        val groups: Groups? = null) : CheckResult                                  // section 14
     data class Invalid(val code: String, val error: String) : CheckResult
     companion object { fun parse(text: String): CheckResult }
 }
@@ -170,7 +171,7 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
   unknown code becomes `internal`, the text of the error is kept.
 - The library can quote the configuration, so its texts are cleaned before they are shown: control
   characters, line breaks and invisible format characters become one space each, and texts are cut after 500
-  characters. This applies to `error`, `warnings`, the names of devices and the errors of `start` and `await`. An answer longer than
+  characters. This applies to `error`, `warnings`, groups, the names of devices and the errors of `start` and `await`. An answer longer than
   256 Ki characters is `Invalid` with the code `internal`.
 - `not_after` must be a time and the DNS servers addresses, which become canonical. Domains are cleaned
   like texts. More than 100 networks, 1000 routes, 100 warnings, or 16 entries in a list of `dns` are
@@ -484,7 +485,7 @@ page of the network show a hint for `SOON` and `EXPIRED`.
 | Home | Networks with switch and state, hints about certificates, last error, open requests, what cannot be read and its removal, *Join a network*, log |
 | Ways to join | *Scan an invitation* (section 9.7), *Create a request* (9.3), *Import configuration files* (8.1) |
 | Import | Section 8.1 |
-| Network | State, devices with VPN addresses and path (direct, through a relay, or unknown), what the VPN carries (routes, DNS servers, warnings of section 8.1), apps outside the VPN, link to always-on VPN, delete |
+| Network | State, groups of this device (section 14), devices with VPN addresses and path (direct, through a relay, or unknown), what the VPN carries (routes, DNS servers, warnings of section 8.1), apps outside the VPN, link to always-on VPN, delete |
 | Apps | All apps with a start screen, to be left out of the VPN. A change applies to the next connection, and the screen says so |
 | Log | The last 64 KiB, newest at the end and visible first, version of the library, share after a warning, empty |
 | Request, reply, invitation | Section 9 |
@@ -500,7 +501,7 @@ whenever the app becomes visible. Every switch and check box has a label for scr
 - *Check* calls the library in `:check`. If that process ends during the check, the configuration
   is refused with a message that says so, also if it does not answer within 20 seconds. *Check* can be
   repeated without a change.
-- After a successful check the page shows: name of the device, addresses, expiry, warnings, all
+- After a successful check the page shows: name of the device, addresses, expiry, groups (section 14), warnings, all
   routes, the DNS servers, and these statements if they apply:
   - "All internet traffic of this device goes through this network", for a full tunnel. It has to be
     confirmed with a check box. The page recommends Android's setting "Block connections without
@@ -793,8 +794,8 @@ contain addresses, among them those of lighthouses, so the app warns before shar
 
 | Kind | Covers |
 |---|---|
-| Unit tests on the computer | Functions and classes of sections 3, 5.2, 6 (`restartDelay`), 7, 9.1 and 13.7, and the JSON of sections 4 and 9.2 |
-| Tests on a device or emulator | Sections 4, 5, 6, 8, 9 and 13 with a real Keystore and VPN service |
+| Unit tests on the computer | Functions and classes of sections 3, 5.2, 6 (`restartDelay`), 7, 9.1, 13.7 and 14, and the JSON of sections 4 and 9.2 |
+| Tests on a device or emulator | Sections 4, 5, 6, 8, 9, 13 and 14 with a real Keystore and VPN service |
 | With the library on a device or emulator | Section 3: every function through JNI, repeated starts, descriptors, the library in the isolated process |
 | With a Bok node, *planned* | Traffic, change of the network, sleep, battery, ARM devices, the added default route of section 5.2 |
 
@@ -820,7 +821,7 @@ Gaps:
 Remaining risks:
 
 - Private keys are protected in storage, but they are in the memory of the process while a node
-  runs, and Java and Go cannot erase them reliably. They are not keys of the Keystore hardware.
+  runs, and shortly in `:check` when a network is checked or its page is opened, and Java and Go cannot erase them reliably. They are not keys of the Keystore hardware.
 - An app that may read the clipboard sees pasted keys.
 - Excluded apps are outside the VPN, and have no connection at all with "Block connections without
   VPN".
@@ -929,12 +930,13 @@ The page of a network shows its devices, connected or not: name, addresses, whet
   as a check, and does not run while a request creates keys.
 - If the page is opened while the network is connected and there is no list, the app calls `rebind` once, so that the library asks for it soon. It asks
   only rarely after many failures, and not at all while the device sleeps.
-- The network is checked as well if it comes from 1.0.0, to find out whether *Use names* is offered.
+- After that the network is checked, with its private key and in a new process: for the groups of this device (section 14.2), and to find out whether *Use names* is offered if it comes from 1.0.0. This call has 20 seconds of its own.
 - Whether a device is connected, and how, comes from `status`, compared by address. A fixed name has no certificate, so nothing is said about a connection to it. This device is marked. A tunnel counts more than a handshake with the
   same device. A device with the problem `replaced` has no connection, because it is that of its successor. Connected devices that are not in the list, and handshakes with such ones, are shown as well, with the name in their certificate. So nothing is missing in comparison to
   1.0.0 if the lighthouses have an older version.
-- Without a list: "The names come from the lighthouse when you are connected", or "This network has no names" if `names` is null.
-- A tap on a device offers *Copy name*, *Copy address* and, if possible, *Open in browser*.
+- Without a list: "The names come from the lighthouse when you are connected", or "This network has no names" if `names` is null. Neither, as long as that is not known.
+- The entry also shows the groups of the device (section 14.2).
+- A tap on a device shows its groups and offers *Copy name*, *Copy address* and, if possible, *Open in browser*.
 
 **Open in browser** opens `http://NAME/`, where NAME is the complete name of the device. The user could otherwise type it into the address bar, where some browsers search for it instead.
 It is offered only if all of this is true at the moment of the tap. Otherwise a DNS server outside of the network could lead to a forged page. The page names the first condition that is missing:
@@ -980,7 +982,8 @@ The network counts as connected. If a fixed provider keeps the servers of `dns` 
 // core
 data class FixedName(val name: String, val addresses: List<String>)
 data class Names(val zone: String, val servers: List<String>, val searchDomains: List<String>, val hosts: List<FixedName>)    // in CheckResult.Valid, null if missing
-data class Host(val names: List<String>, val certificate: String?, val addresses: List<String>, val problem: String?)
+data class Host(val names: List<String>, val certificate: String?, val addresses: List<String>, val problem: String?,
+    val groups: Groups? = null)                                             // section 14
 sealed interface HostList {
     data class Hosts(val zone: String?, val hosts: List<Host>) : HostList
     data class Failed(val code: String) : HostList
@@ -996,8 +999,8 @@ fun lookupsOff(checked: CheckResult.Valid, agreed: Agreement?, provider: Boolean
 fun isPublicZone(zone: String): Boolean                                 // needs the check box of section 13.2
 /** An entry of the list on the screen: the devices of hosts, then the peers that are not among them. own are the addresses of this device. */
 data class Device(val name: String?, val certificate: String?, val addresses: List<String>, val problem: String?, val peer: Peer?,
-    val own: Boolean = false)
-fun devices(hosts: List<Host>, peers: List<Peer>, own: List<String>): List<Device>    // own without the length
+    val own: Boolean = false, val groups: Groups? = null)                   // groups: section 14
+fun devices(hosts: List<Host>, peers: List<Peer>, own: List<String>, ownGroups: Groups? = null): List<Device>    // own without the length, ownGroups: section 14
 fun suggestedName(model: String): String                                // "Pixel 8" becomes "pixel-8", "3310" becomes "device-3310", at most 63 characters, empty if nothing is left
 // vpn
 data class Running(val id: String? = null, val off: LookupsOff? = null, val zone: String? = null, val excludedApps: Set<String> = emptySet(), val lists: Int = 0) {
@@ -1025,3 +1028,76 @@ odd certificate must not hide all others. A library without `"names": 1` is refu
 - With lookups on, an app that asks hundreds of names a second can disturb the lookups of others.
 - Names, also bare ones, were tried in the emulator with Android 8, 9, 10, 15 and 16, and on two tablets with Android 15 and 16. Answers larger than the MTU, the refusal of port 853 and when `privateDnsServerName` appears were measured only with
   Android 15, the address bar only with Chrome 124.
+
+## 14. Groups (since 1.2.0)
+
+Groups are texts in a certificate. The firewall of a node can use them to decide who may reach it, so they are the basis of access control
+in many networks. Only whoever signs the certificate can set them. The app shows them and does nothing else with them: they need no
+confirmation, are not stored, and never lead to a refusal. Their purpose is that a forgotten or wrong group is noticed, because otherwise the
+device connects and some computers do not answer.
+
+### 14.1 Library
+
+The library reports two fields in `certificate` of `check` and in each entry of `hosts` in `names`. The number of the interface stays 1.
+
+| Case | `groups` | `groups_cut` |
+|---|---|---|
+| certificate without groups | `[]` | `false` |
+| certificate with groups | texts in the order of the certificate, at most 256 with at most 64 characters each | `true` if anything differs from the certificate |
+| fixed name, which has no certificate (only in `hosts`) | `null` | `null` |
+| library before 1.2.0 | missing | missing |
+
+```kotlin
+// core
+/** cut: not exactly what the certificate says */
+data class Groups(val names: List<String>, val cut: Boolean)
+```
+
+`CheckResult.parse` and `HostList.parse` read them in the same way. Unlike other fields, they never lead to `Invalid`, and never remove an entry
+from the list:
+
+- `groups` is missing, null or not a list: the groups are not known, `Groups` is null. The same applies to an entry of `hosts` without a certificate, or with one that is not a text, whatever else it contains.
+- An empty list is a certificate without groups: `Groups` with no names. This is not the same as not known.
+- Every text is cleaned as in section 3.1. Order and repetitions are kept, and so is an empty text.
+- Only the first 256 entries are looked at. Further ones, and entries that are not a text, are left out.
+- `cut` is true if `groups_cut` is anything else than `false`, also if it is missing, or if the app itself has changed or left out something.
+
+An entry of `hosts` describes exactly one certificate, and its groups are those of this one.
+
+`devices` passes the groups of a `Host` on to its `Device`. **The entry of this device is the exception:** it gets the groups in its own stored certificate, which `devices` receives as
+`ownGroups`, null if they are not known. After a renewal, the list can contain the previous certificate for a long time, and the page would contradict itself. A fixed name with the address of this device is not its entry. A connected device that is not in the list has no known groups.
+
+### 14.2 What the user sees
+
+| Place | Content |
+|---|---|
+| Result of a check: import, reply and invitation | the groups of this device, before the user agrees to anything |
+| Page of a network | the groups of this device, below what the network carries |
+| Entry in the list of devices | the groups in one line, which ends with an ellipsis if they do not fit, and after 100 characters at the latest. Nothing if there is none to show, also if `cut` is true |
+| Dialog of a device | its groups, or "No groups" |
+
+- Groups that are not known are not mentioned anywhere. The app never says "none" in this case.
+- Without groups, the first two places say: "This device is in no groups. Computers that only let in certain groups will not answer it."
+- With groups, they say that other devices can use them to decide whom they let in, and that only the administrator can change them.
+- Except in the list of devices, each group has a line of its own with a mark at its beginning, because a group can contain a comma. A long one goes on beside its mark, not below it, so that its end does not look like a text of the app. A screen reader does not read the mark. The first 10 are shown,
+  and the others after a tap on "Show all 12 groups", which names the number of those in `Groups`. One that is empty or contains only spaces is
+  shown as "(empty)", in italics except in the list of devices. Spaces are all characters that Unicode calls so.
+- In the list of devices, a group with letters that are written from right to left is enclosed in U+2068 and U+2069, so that it does not change the order of the others.
+- If `cut` is true, "Not shown exactly as in the certificate" follows. In the list of devices only the dialog says so.
+- If `cut` is true and no group is left to show, the app does not say "none" either. The heading for the groups stands alone, with the sentence about `cut`.
+- The page of a network gets the groups of this device from `check` with the stored settings. This happens once after it is opened, after the list of devices was read (section 13.5), and again if the stored network changes, or with the next list if the check ended or gave no answer. The list never waits for it.
+  The two calls never run at the same time, because `check` needs the private key, and the process that reads the names of others must not have it. The groups are thus also known for networks from
+  older versions of the app, and without a connection. If the check refuses the network, for example because its certificate has expired, or if it ends or does not answer in time, nothing is said about groups.
+
+### 14.3 Limits
+
+- The app shows what the certificates say, not what the firewall of another device makes of it. That is known only there.
+- The groups of other devices come from the lists of the lighthouses, and only certificates that the CA of the network has signed are in them.
+- Many long groups make certificates large. A list holds 128 KiB and the stored text 256 KiB of them. In a network with more than that, devices are missing in the list without a
+  notice.
+- `:vpn` reads the list from the running node, where it can be several times larger. An answer with more than 4 Mi characters is not read, and the stored list stays as it was. Names go on working.
+- The groups of other devices can be out of date after a renewal, until the next list arrives.
+- A renewal shows the new groups, but does not say which ones were lost. This is a decision of the owner: the administrator assigns groups, and the user usually has no influence on that.
+- Different groups can look alike because of similar letters. Only the CA of the network decides about them, so nobody tries to detect this. Spaces at the beginning or end and characters without a visible form are
+  replaced by the library with U+FFFD, and `cut` is true.
+- Everybody in the network can see the groups of all devices in the list. This was already so before the app showed them.

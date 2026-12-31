@@ -226,7 +226,7 @@ class CheckResultTest {
     fun unknownFieldsAreIgnored() {
         val parsed = valid(
             result(
-                certificate = """{"name": "phone", "not_after": "2027-12-01T00:00:00Z", "groups": ["a"], "x": null}""",
+                certificate = """{"name": "phone", "not_after": "2027-12-01T00:00:00Z", "issuer": ["a"], "x": null}""",
                 routes = """[{"route": "192.0.2.0/24", "via": "10.20.30.1", "mtu": "x"}]""",
                 dns = """{"servers": [], "port": 53}""",
                 extra = """"future": {"networks": 5}""",

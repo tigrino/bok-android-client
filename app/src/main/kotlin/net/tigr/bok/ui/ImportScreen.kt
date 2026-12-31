@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -60,10 +61,14 @@ fun ImportScreen(model: MainViewModel, home: () -> Unit, back: () -> Unit) {
     val form = model.form
     val scroll = rememberScrollState()
     var saveError by remember(model.checked) { mutableStateOf<Int?>(null) }
+    var shown by remember(model.checked) { mutableStateOf(false) }
     // The result and the button to save appear below the fields. The second key matters,
-    // because the end moves when they are laid out.
+    // because the end moves when they are laid out. Later changes, such as more groups, must not move the page.
     LaunchedEffect(model.checked, scroll.maxValue) {
-        if (model.checked != null) scroll.animateScrollTo(scroll.maxValue)
+        if (model.checked == null || shown) return@LaunchedEffect
+        withFrameNanos {}
+        scroll.animateScrollTo(scroll.maxValue)
+        shown = true
     }
     Page(stringResource(R.string.import_title), back) { inner ->
         Column(
@@ -122,6 +127,7 @@ fun CheckedResult(checked: Checked, confirm: Boolean = true) {
         style = MaterialTheme.typography.titleMedium,
     )
     Text(stringResource(R.string.check_summary, result.deviceName, result.addresses.joinToString(), localDate(result.notAfter)))
+    result.groups?.let { OwnGroups(it) }
     result.warnings.forEach { Text(it) }
     val takeover = checked.takeover ?: return
     Text(stringResource(R.string.carries, takeover.routes.joinToString()))

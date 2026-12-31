@@ -231,6 +231,15 @@
     <string name="names_from_lighthouse">The names come from the lighthouse when you are connected.</string>
     <string name="network_without_names">This network has no names.</string>
     <string name="this_device">this device</string>
+    <string name="own_groups">Groups of this device:</string>
+    <string name="own_groups_none">This device is in no groups. Computers that only let in certain groups will not answer it.</string>
+    <string name="own_groups_hint">Other devices can use groups to decide whom they let in. Only your administrator can change them, with a new certificate.</string>
+    <string name="groups">Groups:</string>
+    <string name="groups_line">Groups: %1$s</string>
+    <string name="groups_all">Show all %1$d groups</string>
+    <string name="groups_none">No groups</string>
+    <string name="group_empty">(empty)</string>
+    <string name="groups_cut">Not shown exactly as in the certificate</string>
     <string name="copy_name">Copy name</string>
     <string name="copy_address">Copy address</string>
     <string name="open_in_browser">Open in browser</string>

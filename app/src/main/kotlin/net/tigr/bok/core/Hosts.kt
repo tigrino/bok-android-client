@@ -4,8 +4,17 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-/** A device of the network, or a fixed name if [certificate] is null. [names] has at most one entry today, the complete name. */
-data class Host(val names: List<String>, val certificate: String?, val addresses: List<String>, val problem: String?)
+/**
+ * A device of the network, or a fixed name if [certificate] is null. [names] has at most one entry today, the complete name. [groups] is
+ * null if they are not known.
+ */
+data class Host(
+    val names: List<String>,
+    val certificate: String?,
+    val addresses: List<String>,
+    val problem: String?,
+    val groups: Groups? = null,
+)
 
 /** The devices from the answer of the library. */
 sealed interface HostList {
@@ -33,7 +42,7 @@ sealed interface HostList {
             val names = o.optJSONArray("names").texts(MAX_ENTRIES).filter(::isDnsName)
             if (certificate == null && names.isEmpty()) return null
             val addresses = o.optJSONArray("addrs").texts(MAX_ENTRIES).mapNotNull(::canonicalAddress)
-            return Host(names, certificate, addresses, (o.opt("problem") as? String)?.let(::clean))
+            return Host(names, certificate, addresses, (o.opt("problem") as? String)?.let(::clean), certificate?.let { groups(o) })
         }
 
         private fun JSONArray?.texts(limit: Int): List<String> =
@@ -51,8 +60,11 @@ data class StoredNames(val node: String, val text: String) {
     }
 }
 
+/** Reading more could need more memory than the process of the VPN has. Names go on working, only the stored list stays old. */
+private const val MAX_ANSWER_WITH_LIST = 4 shl 20
+
 /** Reads only the two fields, so that nothing in the list of devices can prevent that it is kept. */
-fun storedNames(answer: String): StoredNames? = try {
+fun storedNames(answer: String): StoredNames? = if (answer.length > MAX_ANSWER_WITH_LIST) null else try {
     val o = JSONObject(answer)
     val node = o.opt("node") as? String
     val text = o.opt("stored") as? String

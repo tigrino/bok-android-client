@@ -12,15 +12,17 @@ data class Device(
     val problem: String?,
     val peer: Peer?,
     val own: Boolean = false,
+    /** Null if they are not known. */
+    val groups: Groups? = null,
 ) {
     val title get() = name ?: certificate ?: addresses.firstOrNull().orEmpty()
 }
 
 /**
  * The devices of the list, and then those that are connected without being in it, for example because the lighthouses have an older
- * version. [own] are the addresses of this device.
+ * version. [own] are the addresses of this device, and [ownGroups] the groups in its certificate: the list can still have the previous one.
  */
-fun devices(hosts: List<Host>, peers: List<Peer>, own: List<String>): List<Device> {
+fun devices(hosts: List<Host>, peers: List<Peer>, own: List<String>, ownGroups: Groups? = null): List<Device> {
     val byAddress = HashMap<String, Peer>()
     // A device can have a tunnel and a new handshake at the same time. The tunnel counts.
     for (peer in peers.sortedBy { it.pending }) for (address in peer.addresses) byAddress.putIfAbsent(address, peer)
@@ -30,10 +32,12 @@ fun devices(hosts: List<Host>, peers: List<Peer>, own: List<String>): List<Devic
         // The connection to a replaced device is that of its successor.
         val present = host.certificate != null && host.problem != "replaced"
         if (present) covered += host.addresses
+        val isOwn = present && host.addresses.any { it in own }
         Device(
             host.names.firstOrNull(), host.certificate, host.addresses, host.problem,
             peer = if (present) host.addresses.firstNotNullOfOrNull(byAddress::get) else null,
-            own = present && host.addresses.any { it in own },
+            own = isOwn,
+            groups = if (isOwn) ownGroups else host.groups,
         )
     }
     val others = peers.filter { peer -> peer.addresses.none { it in covered } }
