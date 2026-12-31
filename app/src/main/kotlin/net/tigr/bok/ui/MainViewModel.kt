@@ -298,6 +298,15 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** The user looks at an empty list. The library asks only rarely by then, and not at all while the device sleeps. */
+    suspend fun fetchNames() = withContext(Dispatchers.IO) {
+        try {
+            control?.fetchNames()
+        } catch (e: RemoteException) {
+            // The process of the VPN has ended, and its successor asks anyway.
+        }
+    }
+
     /** The user has agreed to what [checked] says about names. */
     fun useNames(id: String, checked: Checked) {
         val agreement = (checked.result as? CheckResult.Valid)?.agreement() ?: return

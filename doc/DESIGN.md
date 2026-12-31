@@ -877,8 +877,8 @@ A configuration decides which names it takes over. Import, reply and invitation 
 - all fixed names with their addresses, from `names.hosts` of `check`
 - with `dns`: "Names in example.com are looked up by 10.20.30.5", or "All name lookups go to 10.20.30.5" if `match_domains` is empty. Both need the check box of section 8.1
 
-A zone other than `bok`, `internal`, `home.arpa` or one below it needs a check box of its own, also for an invitation: "All names in example.com, also those of
-public websites, lead into this network".
+A zone other than `bok`, `internal`, `home.arpa` or one below it needs a check box of its own, also for an invitation. Its text takes the place of the first
+sentence: "All names in example.com, also those of public websites, lead into this network".
 
 `Network` stores what was agreed to: the zone, fixed names, name servers, search domains and match domains. If a start finds something else, the network is refused as in step 2 of section 5.1.
 
@@ -927,6 +927,8 @@ The page of a network shows its devices, connected or not: name, addresses, whet
 - **Source:** always `names` in `:check` with the stored settings and the stored list, when the page is opened and when the stored list has changed. `key` is removed from `pki` before. A key that an imported configuration itself contains stays there. Configuration and list are passed
   through descriptors, and the result comes back in the same way with at most 2 MiB, because Android limits what it transfers at once. Each end of a pipe has a thread of its own. The call has the same 20 seconds
   as a check, and does not run while a request creates keys.
+- If the page is opened while the network is connected and there is no list, the app calls `rebind` once, so that the library asks for it soon. It asks
+  only rarely after many failures, and not at all while the device sleeps.
 - The network is checked as well if it comes from 1.0.0, to find out whether *Use names* is offered.
 - Whether a device is connected, and how, comes from `status`, compared by address. A fixed name has no certificate, so nothing is said about a connection to it. This device is marked. A tunnel counts more than a handshake with the
   same device. A device with the problem `replaced` has no connection, because it is that of its successor. Connected devices that are not in the list, and handshakes with such ones, are shown as well, with the name in their certificate. So nothing is missing in comparison to
@@ -1004,7 +1006,7 @@ data class Running(val id: String? = null, val off: LookupsOff? = null, val zone
     companion object { fun parse(text: String): Running }               // a text that cannot be read: nothing runs
 }
 // AIDL
-IControl { String running(); }      // Running as JSON. lists changes with each stored list. id is null while a network is being connected
+IControl { String running(); void fetchNames(); }      // fetchNames calls rebind. Running as JSON. lists changes with each stored list. id is null while a network is being connected
 ICheck { ParcelFileDescriptor names(in ParcelFileDescriptor input); }
 ```
 

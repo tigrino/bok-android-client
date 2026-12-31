@@ -17,6 +17,8 @@ find nothing to recognise.
 - Join a network by scanning an invitation, or with a request, so that the private key never leaves the device.
 - Keep several networks, with one active at a time.
 - Work with Android's always-on VPN, and leave selected apps out of the VPN.
+- Reach the devices of the network by name, such as `nas.bok`, if its lighthouses run Bok 1.1.0 or newer. All other
+  names are looked up as without the VPN.
 - Show which devices are connected, directly or through a relay, and name the likely cause
   if a connection fails.
 
@@ -83,8 +85,8 @@ Existing configurations can be imported as well.
 
 ## What it does not do
 
-- It does not resolve the names of the computers in the network yet. Use their addresses, such as 10.20.30.5. This is planned for
-  version 1.1.0. A DNS server in the network can be set in the configuration, but Android then sends all lookups to it.
+- Names of devices do not work while a fixed provider is set under "Private DNS" in Android, and not in apps that look up names by
+  themselves, such as a browser with its own secure DNS. Addresses always work.
 - The limits of Bok apply. It does not hide that, when and how much two devices communicate,
   and it does not help in networks that block all UDP or admit only known protocols.
 - Bok nodes cannot talk to plain Nebula nodes.

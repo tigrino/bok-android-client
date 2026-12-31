@@ -1,0 +1,7 @@
+Names of devices, together with Bok 1.1.0.
+
+- Reach the devices of your network by name, such as nas.bok. Other names are looked up as before
+- A list of all devices, also without a connection, to copy names or open them in the browser
+- Networks with the standard ending .bok use names by themselves, others ask first
+
+The lighthouses need Bok 1.1.0 or newer.

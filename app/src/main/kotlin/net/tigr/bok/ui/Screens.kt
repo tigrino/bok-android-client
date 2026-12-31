@@ -201,6 +201,8 @@ fun NetworkScreen(
     var asking by remember { mutableStateOf<Checked?>(null) }
     var selected by remember { mutableStateOf<Device?>(null) }
     LaunchedEffect(network, connection.running.lists) { model.details(network.id)?.let { details = it } }
+    val missing = current && connection.health == Health.CONNECTED && details?.let { it.hasNames == true && it.hosts.isNullOrEmpty() } == true
+    LaunchedEffect(missing) { if (missing) model.fetchNames() }
     val status = connection.status
     val devices = remember(details, status, current) {
         devices(details?.hosts.orEmpty(), if (current) status.peers else emptyList(), network.addresses.orEmpty().map { it.substringBefore('/') })

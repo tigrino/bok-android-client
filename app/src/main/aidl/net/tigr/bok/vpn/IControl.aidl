@@ -8,5 +8,7 @@ interface IControl {
     String currentId();
     /** The connection as it was made, see Running. */
     String running();
+    /** Lets the library ask for the list of names again soon, for example after the device has slept. */
+    void fetchNames();
     String version();
 }

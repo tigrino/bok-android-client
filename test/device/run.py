@@ -416,7 +416,7 @@ class Device:
     def watch_tuns(self, seconds):
         """Collects the numbers of all tun devices in the background. counted() returns them."""
         command = ("end=$(($(date +%%s) + %d)); while [ $(date +%%s) -lt $end ]; do "
-                   "cat /sys/class/net/tun*/ifindex 2>/dev/null; sleep 0.05; done" % seconds)
+                   "cat /sys/class/net/tun[0-9]*/ifindex 2>/dev/null; sleep 0.05; done" % seconds)
         return subprocess.Popen([self.adb, "-s", self.serial, "shell", command], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
@@ -459,21 +459,19 @@ class Device:
         return sorted(set(found) - {"android"})
 
     def opened(self, begin):
-        """Addresses that Android opened since then, as (component or package, address)."""
-        log = self.shell("logcat -d -b events -T '%s'" % begin, timeout=60)
-        result = []
-        for line in log.splitlines():
-            found = re.search(r"m_(?:create|new_intent)(?:_activity)?\s*(?:\(\s*\d+\))?:\s*\[(.*)\]", line)
-            if found and "android.intent.action.VIEW" in found.group(1):
-                parts = found.group(1).split(",")
-                result += [(next((p for p in parts if "/" in p and "://" not in p), ""), p) for p in parts if "://" in p]
-        for text in re.findall(r"Intent \{([^}]*)\}", self.shell("dumpsys activity activities")):
+        """What was opened since then: the starts in the log as (user id of the caller, component, address), and the present activities
+        as (component, address). In the log, newer versions of Android write only "http://NAME/..." instead of the whole address."""
+        def read(text):
             address = re.search(r"\bdat=(\S+)", text)
             component = re.search(r"\bcmp=(\S+)", text)
-            # Some versions of Android shorten the address here, but not in the log above.
-            if address and "act=android.intent.action.VIEW" in text and not address.group(1).endswith("..."):
-                result.append((component.group(1) if component else "", address.group(1)))
-        return result
+            if address and "act=android.intent.action.VIEW" in text:
+                return component.group(1) if component else "", address.group(1)
+            return None
+
+        log = self.shell("logcat -d -b main,system -T '%s'" % begin, timeout=60)
+        starts = [(int(uid), read(text)) for text, uid in re.findall(r"START u\d+ \{(.*)\}.*? from uid (\d+)", log)]
+        present = [read(text) for text in re.findall(r"Intent \{([^}]*)\}", self.shell("dumpsys activity activities"))]
+        return [(uid, *found) for uid, found in starts if found], [found for found in present if found]
 
     # Notifications
 
@@ -628,12 +626,13 @@ class Screen:
             raise Fail("not on the screen: %s. Texts: %s" % (text, " | ".join(self.texts())[:600]))
         return found[0]
 
-    def row(self, text):
-        """All texts of the entry of a device, which can be tapped, in small letters, or None."""
+    def row(self, text, whole=False):
+        """All texts of the entry of a device, which can be tapped, in small letters, or None. whole: only if something of the app
+        follows below it. Otherwise the edge of the screen may hide a part, which is then missing in the texts, too."""
         for node in self.nodes:
             if node.names(text):
                 outer = next((n for n in node.chain() if n.clickable), None)
-                if outer:
+                if outer and (not whole or any(n.package == APP and n.bottom > n.top >= outer.bottom for n in self.nodes)):
                     return " ".join(t for n in self.nodes if outer in n.chain() for t in (n.text, n.description) if t).lower()
         return None
 
@@ -690,14 +689,21 @@ class App:
         self.device.shell("am force-stop " + APP)
         wait_until(lambda: not self.device.tuns(), 10, "the VPN has ended with the app")
 
-    def reset(self):
-        """Stops the app and gives it exactly the networks that the script has imported."""
+    def reset(self, *nets):
+        """Stops the app and gives it the networks that the script has imported: those of nets, or else all.
+        One always stays, because the app may create a new key if no network is stored, and the copy needs the old one."""
         self.stop()
         copy = "; cp -R %s no_backup" % BASE if self.stored else ""
         self.device.as_app("rm -rf no_backup" + copy)
+        if nets and self.stored:
+            wanted = {net.name for net in nets if net} & set(self.stored) or {next(iter(self.stored))}
+            others = [shlex.quote(file) for name, file in self.stored.items() if name not in wanted]
+            if others:
+                self.device.as_app("rm -f " + " ".join(others))
 
     def keep(self):
-        self.device.as_app("rm -rf %s; cp -R no_backup %s" % (BASE, BASE))
+        """Adds the present files to the copy. It also has the networks that the present test does not see."""
+        self.device.as_app("mkdir -p %s; for f in no_backup/*; do cp -R \"$f\" %s/; done" % (BASE, BASE))
 
     def open(self):
         """Like a tap on the icon of the app. A start without action and category is another one for
@@ -710,12 +716,13 @@ class App:
         return self.device.wait_screen(on_home, 15, "the home screen is shown")
 
     def with_networks(self, *nets):
-        """Home screen of an app that is not connected and has at least these networks."""
+        """Home screen of an app that is not connected and has these networks, and at most one other. With all networks of
+        earlier tests, the home screen would be too long."""
         for net in nets:
             if net.name in self.broken:
                 raise Fail("%s could not be imported: %s" % (net.name, self.broken[net.name]))
         missing = [n for n in nets if n.name not in self.stored]
-        self.reset()
+        self.reset(*(nets or (None,)))
         screen = self.open()
         for net in missing:
             try:
@@ -1058,9 +1065,9 @@ class App:
         """Like with_networks, with a network that has joined with the default reply of the stand-in."""
         if JOINED.name in self.broken:
             raise Fail("the first join has failed: " + self.broken[JOINED.name])
-        screen = self.with_networks(*others)
         if JOINED.name in self.stored:
-            return screen
+            return self.with_networks(JOINED, *others)
+        screen = self.with_networks(*others)
         try:
             before = self.ids()
             self.open_join(screen)
@@ -1118,9 +1125,9 @@ class App:
 
     # Names of hosts
 
-    def with_old(self, *nets):
-        """Like with_networks, but all of them were stored by version 1.0.0, without an agreement about names."""
-        self.with_networks(*nets)
+    def with_old(self, *nets, others=()):
+        """Like with_networks, but nets were stored by version 1.0.0, without an agreement about names."""
+        self.with_networks(*nets, *others)
         self.stop()
         for net in nets:
             answer = self.device.shell("am broadcast --include-stopped-packages -n %s/.OldNetwork --es id %s"
@@ -2898,6 +2905,13 @@ def import_result(app, *lines, first=False):
     return app.device.wait_screen(lambda s: s.has("lead into this network"), 10, "the result of the check, with the names")
 
 
+def requires_public(app, zone, button):
+    """13.2: for a public zone, the text of its check box takes the place of the sentence about the zone."""
+    screen = app.see(BARE % zone, PUBLIC % zone)
+    check(not screen.has(ZONE % zone), "the page has both sentences about the zone " + zone)
+    return requires(app, PUBLIC % zone, button)
+
+
 def requires(app, text, button):
     """A statement has a check box of its own, and the button needs it. Confirms it."""
     screen = app.see(text)
@@ -2916,6 +2930,7 @@ def test_names_import(app):
     screen = app.see(ZONE % "bok", BARE % "bok", DNS_DOMAIN % ("example.com", "10.20.30.9"))
     for text in ("printer.bok", "192.0.2.10", "camera.bok", "10.20.30.91"):
         app.seek(lambda s: s.says(text), "the fixed names with " + text)
+    requires(app, DNS_DOMAIN % ("example.com", "10.20.30.9"), "Save")
     check(not screen.has(ALL_NAMES) and not screen.has(PUBLIC % "bok"), "the page claims too much: " + " | ".join(screen.texts())[:600])
 
     line = check_line("check", [], names=names_of())
@@ -2924,14 +2939,13 @@ def test_names_import(app):
     check(not any(n.checkable for n in screen.nodes), "there is a check box for the zone bok")
 
     import_result(app, check_line("check", [], names=names_of("example.org")))
-    app.see(ZONE % "example.org", BARE % "example.org")
-    screen = requires(app, PUBLIC % "example.org", "Save")
+    screen = requires_public(app, "example.org", "Save")
     device.tap(screen.field(NAME))
     device.shell("input text x")
     device.wait_screen(lambda s: not s.usable("Save") and not s.has(PUBLIC % "example.org"), 5,
                        "a change of the input discards the result")
     app.tap_check()
-    requires(app, PUBLIC % "example.org", "Save")
+    requires_public(app, "example.org", "Save")
 
 
 def test_names_connect(app):
@@ -2987,7 +3001,7 @@ def test_use_names(app):
     def ask():
         app.press(USE_NAMES)
         device.wait_screen(lambda s: s.button("Cancel"), 10, "the statements about names, with Cancel")
-        app.see(ZONE % "example.org", BARE % "example.org")
+        app.see(BARE % "example.org", PUBLIC % "example.org")
 
     app.open_devices(PUBLIC_ZONE)
     app.see(NOT_AGREED)
@@ -2996,7 +3010,7 @@ def test_use_names(app):
     stays(lambda: device.index(address) == index and app.digest(file) == digest, 4, "Cancel has changed something")
     check(device.dns(address) == ([], []), "lookups are on after Cancel")
     ask()
-    requires(app, PUBLIC % "example.org", USE_NAMES)
+    requires_public(app, "example.org", USE_NAMES)
     check(app.digest(file) == digest, "the agreement was stored before the answer")
     app.press(USE_NAMES)
     wait_until(lambda: device.index(address) not in (None, index), 15, "the network connects again")
@@ -3217,7 +3231,7 @@ def test_names_page(app):
     app.open_devices(SHOWN)
 
     def row(name):
-        return app.seek(lambda s: s.row(name), "the device %s on the page" % name).row(name)
+        return app.seek(lambda s: s.row(name, whole=True), "all of the device %s on the page" % name).row(name, whole=True)
 
     app.seek(lambda s: "direct" in (s.row("nas.bok") or ""), "nas.bok with its connection")
     for name, address, wanted in (("nas.bok", "10.20.30.5", "direct"), ("tv.bok", "10.20.30.6", "relay"),
@@ -3334,8 +3348,8 @@ def test_names_reply(app):
     app.create_request()
     app.type_code(CODE)
     app.open_reply(reply(check_line("check", [], names=names_of("example.org", printer="192.0.2.10")), network=SENT_NAME))
-    app.see(ZONE % "example.org", BARE % "example.org", "printer.example.org", "192.0.2.10")
-    requires(app, PUBLIC % "example.org", "Save")
+    app.see("printer.example.org", "192.0.2.10")
+    requires_public(app, "example.org", "Save")
     app.store()
     check(len(app.ids() - before) == 1, "the network was not stored")
     app.press("Switch on")
@@ -3352,8 +3366,7 @@ def test_names_invite(app):
     screen = app.seek(lambda s: s.usable("Join"), "Join without a check box")
     check(not any(n.checkable for n in screen.nodes), "there is a check box for the zone bok")
     app.invited(app.leave(), invitation(check_line("check", [], names=names_of("example.org")), network=INVITED.name))
-    app.see(ZONE % "example.org", BARE % "example.org")
-    requires(app, PUBLIC % "example.org", "Join")
+    requires_public(app, "example.org", "Join")
     app.press("Join")
     wait_until(lambda: device.tun(JOINED.address), 15, "the tun device of the new network")
     found = device.dns(JOINED.address)
@@ -3438,9 +3451,25 @@ def test_browser(app):
     begin = device.shell("date '+%m-%d %H:%M:%S.000'")
     try:
         app.press(BROWSER)
-        found = wait_until(lambda: device.opened(begin), 10, "Android opens an address")
-        check({address for _, address in found} == {"http://lista1.bok/"}, "opened: %s" % found)
-        check(all(to.startswith(browser + "/") for to, _ in found if to), "opened with another app than %s: %s" % (browser, found))
+        present = []
+
+        def whole():
+            present.extend(device.opened(begin)[1])
+            return any(not address.endswith("...") for _, address in present)
+
+        try:
+            wait_until(whole, 10, "Android opens an address and shows all of it")
+        except Fail as error:
+            raise Fail("%s. Seen: %s" % (error, present)) from None
+        time.sleep(3)  # For a second start.
+        whole()
+        starts = device.opened(begin)[0]
+        # Chrome starts itself once more, so only the starts by the app are counted.
+        own = [one for one in starts if one[0] == device.uid()]
+        check(len(own) == 1, "the app has opened %d addresses: %s" % (len(own), starts))
+        for component, address in [one[1:] for one in own] + present:
+            check(address in ("http://lista1.bok/", "http://lista1.bok/..."), "opened: %s" % address)
+            check(component.startswith(browser + "/"), "opened with another app than %s: %s" % (browser, component))
     finally:
         device.shell("am force-stop " + browser)
 
@@ -3483,10 +3512,10 @@ def test_names_import_zones(app):
     for zone, public in (("internal", False), ("home.arpa", False), ("lan.home.arpa", False), ("lan", True), ("nas.bok", True)):
         screen = import_result(app, check_line("check", [], names=names_of(zone)), first=first)
         first = False
-        app.see(ZONE % zone, BARE % zone)
         if public:
-            requires(app, PUBLIC % zone, "Save")
+            requires_public(app, zone, "Save")
         else:
+            screen = app.see(ZONE % zone, BARE % zone)
             check(not any(n.checkable for n in screen.nodes) and not screen.has(PUBLIC % zone), "there is a check box for the zone " + zone)
             check(screen.usable("Save"), "a network with the zone %s cannot be saved" % zone)
     import_result(app, NAMES_DNS.lines[1])
@@ -3641,8 +3670,7 @@ def test_browser_lookups_off(app):
     device = app.device
     empty = named("net-fixed-no-servers", servers=[], printer="192.0.2.10")
     slow = named("net-names-slow", "#start-delay 25", printer="192.0.2.10")
-    app.with_networks(FIXED, empty, slow)
-    screen = app.with_old(FIXED)
+    screen = app.with_old(FIXED, others=(empty, slow))
     for net, reason in ((FIXED, NOT_AGREED), (empty, NO_SERVERS)):
         app.connect(net, screen)
         device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
