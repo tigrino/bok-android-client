@@ -348,6 +348,8 @@ class Updates(context: Context, private val log: LogFile, private val notificati
     }
 
     private fun refuse(run: Run, update: UpdateEvent.Update, why: Obstacle) {
+        // It can be a repetition, and a newer one can have arrived since.
+        if (run.update !== update) return
         if (!report(run, Report(why, update.created), update.created) { refuse(run, update, why) }) return
         run.update = null
         ask(null)
@@ -376,6 +378,8 @@ class Updates(context: Context, private val log: LogFile, private val notificati
 
     /** From any thread. The user has decided about the update of the time [created], compared with the version of the time [present]. */
     fun answer(id: String, created: String, present: String?, use: Boolean) = host.post {
+        // The screens do not show the question any more. It can still be open.
+        Node.questions.incrementAndGet()
         val run = run
         val update = run?.update
         val asked = Node.question
@@ -386,8 +390,6 @@ class Updates(context: Context, private val log: LogFile, private val notificati
         } else {
             refuse(run, update, Obstacle.DECLINED)
         }
-        // The screens do not show the question any more. It is still open if something could not be stored.
-        Node.questions.incrementAndGet()
     }
 
     /** From any thread. The user has chosen something else for the network. */

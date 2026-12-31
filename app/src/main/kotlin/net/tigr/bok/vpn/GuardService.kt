@@ -6,11 +6,9 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Binder
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.Process
 import androidx.annotation.StringRes
 import java.io.IOException
 import net.tigr.bok.R
@@ -84,15 +82,12 @@ class GuardService : Service() {
             }, CHECK_AFTER_MS)
         }
 
-        /**
-         * Whether another app is the VPN now. Call it only when the own node has ended for some seconds. Asking Android whether this app may
-         * be the VPN would disconnect the other one.
-         */
-        fun vpnExists(context: Context): Boolean {
+        /** The own VPN has gone with its process, so it is that of another app. */
+        private fun vpnExists(context: Context): Boolean {
             val connectivity = context.getSystemService(ConnectivityManager::class.java)
             @Suppress("DEPRECATION") // The alternative reports networks later, not now.
-            return connectivity.allNetworks.mapNotNull(connectivity::getNetworkCapabilities).any {
-                it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && (Build.VERSION.SDK_INT < 30 || it.ownerUid != Process.myUid())
+            return connectivity.allNetworks.any {
+                connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
             }
         }
 

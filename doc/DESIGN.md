@@ -1299,15 +1299,17 @@ Everything here runs in the thread that starts and ends nodes, except the waitin
   longer the present one are dropped. Before the next `startNames`, and after the previous node was stopped, the app waits for the end of this thread. Otherwise it could take the events of the next node.
 - **If `updateBegin` returns an error,** it is called once more with null for all texts. If that fails as well, no time is counted in this run, because `reached` could never arrive. The log gets a fixed text.
 - When the choice or the report changes, `updateBegin` is called again. The screens tell `:vpn` about a new choice, which then reads the network again.
-- **A look** happens every 30 seconds and a second after each change of the networks below the VPN. The time since the last look counts if there was a default network at that time, no lighthouse has answered in this run, and a change is going on. `SystemClock.uptimeMillis` leaves out the time asleep. So at most about a second is counted wrongly after a change. The time is stored when it has grown by a minute, and when the node ends.
-- **The network below** is `activeNetwork` of Android, if that is no VPN. The default network of `registerDefaultNetworkCallback` cannot be used: Android 15 reports the VPN itself there, although this app is excluded from it.
+- **A look** happens every 30 seconds and a second after each change of the networks below the VPN. The time since the last look counts if there was a default network at that time, no lighthouse has answered in this run, and a change is going on. `SystemClock.uptimeMillis` leaves out the time asleep. A new network can become the default one later than that, so
+  a change is noticed after 30 seconds at the latest. The time is stored when it has grown by a minute, and when the node ends.
+- **The network below** is `activeNetwork` of Android, if that is no VPN. The default network of `registerDefaultNetworkCallback` cannot be used: Android 15 reports the VPN itself there, although this app is excluded from it. If it is another one than before, the app also calls `rebind`,
+  so that the library asks the lighthouses at once.
 - **A change of the network** is another `Network` object of Android than the last one that was known in this process. The first one after the start of the service is no change, and neither is the return of the same object. After `reached` in a run of NEW, neither `waiting` nor `networkChanged` is called.
 - **Two minutes after `CONFIRM`,** counted by the looks and without the time asleep, `confirmed` is called. If the node ends before, they begin again with the next `reached`.
 - **Every start** first stores the time that the present node has waited, and reads the network after that.
 - **A crash** is noticed by the next instance of the service: it finds a `Wish` of this start of the device, for the same network, written by another instance. Every intended end removes the wish. The exception is the start by `UpdateReceiver`, which is marked. A crash is counted once for each instance, after the
   network was read and before the library is called for it, and stored at once. It does not matter who has started the VPN again.
-- **An error of `startNames`** during a change counts as a crash, unless the start was overtaken. **So does a node that ends without an order,** with or without a reason. In this case the app looks two seconds later
-  whether another VPN app has taken over, because the tun device can close before Android says so. Then nothing is counted, and the connection ends as in section 5.5. `VpnService.prepare` must not be used for that, because it would disconnect the other app. After it was
+- **An error of `startNames`** during a change counts as a crash, unless the start was overtaken. **So does a node that ends without an order,** with or without a reason. In this case the app waits two
+  seconds, because the tun device can close before Android calls `onRevoke` when another VPN app has taken over. That ends everything as in section 5.5. `VpnService.prepare` must not be used here, because it would disconnect the other app. After it was
   counted and stored, the VPN starts again after the time from `Wish.nextAttempt`. If that gives up, the connection ends with the error.
 - **`Wish` forgets its crashes,** by a new function `forgetCrashes()`, when an update is taken over and with every `SWITCH` that does not come from `crash` while OLD ran. Without that, a version would inherit the crashes of the other one, and the app would give up before the way back. Two versions that both crash
   still reach the limit, and the VPN ends with a notification.
@@ -1357,6 +1359,7 @@ IControl {
 - Somebody who can block a network can delay an update, and by blocking only NEW three times have it given up. The administrator then has to make a new package.
 - A crash that comes later than two minutes after the first answer, and settings that reach a lighthouse but no other computer, are not noticed.
 - An open question is lost when the VPN ends, and comes back with the next start. While the VPN is off, nothing arrives.
+- Two versions that both fail quickly end the VPN after about eight failures. If each of them runs for more than about 100 seconds before it fails, the app goes on starting them, as it does with a single version.
 - If the clock of the device is behind, it can refuse a young certificate in both versions. The VPN is off then, also with always-on VPN, until the user switches it on after the clock is right.
 - If the storage stays full while NEW reaches nothing, the way back cannot be stored, and the device stays with NEW until there is space.
 - A process that ends between a stored step and the new start is counted for the version that did not run yet. Three of them are still needed.

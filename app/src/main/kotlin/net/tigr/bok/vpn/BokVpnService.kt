@@ -189,12 +189,18 @@ class BokVpnService : VpnService() {
         }
     }
 
+    /** Only used in [starter]. */
+    private var lastBelow: Network? = null
+
     /** Updates count time only with a network. The default network that [networkCallback] gets can be this VPN itself. */
     private fun look() {
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val below = connectivity.activeNetwork?.takeIf {
             connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
         }
+        // The library asks the lighthouses again at once then, and otherwise only after minutes.
+        if (below != null && lastBelow != null && below != lastBelow) thread(name = "rebind") { Node.core.rebind() }
+        if (below != null) lastBelow = below
         updates.look(below)
     }
 
@@ -638,7 +644,7 @@ class BokVpnService : VpnService() {
             val again = try {
                 updates.ended()
                 changing(run.id) != null
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 false
             }
             if (again) starter.schedule({ endedInChange(problem, number) }, TAKEN_OVER_MS, TimeUnit.MILLISECONDS) else endUnlessOvertaken(problem, number)
@@ -648,12 +654,15 @@ class BokVpnService : VpnService() {
     /** The stored network if it is not sure yet that the settings of an update work. */
     private fun changing(id: String) = (NetworkStore(this).load(id) as? Loaded.Found)?.network?.takeIf { it.change != null }
 
-    /** The tun device can close before Android says that another VPN app has taken over, so this runs a moment after the end of the node. */
+    /**
+     * The tun device can close before Android says in [onRevoke] that another VPN app has taken over, so this runs a moment after the end of
+     * the node. A new start cannot disconnect the other app, because Android gives this one no tun device then.
+     */
     private fun endedInChange(problem: Problem, number: Int) {
         val again = try {
             val network = changing(problem.id!!)
-            overtaken(number) || network != null && !GuardService.vpnExists(this) && crashed(network, number)
-        } catch (e: Exception) {
+            overtaken(number) || network != null && crashed(network, number)
+        } catch (e: Throwable) {
             // Otherwise "Connecting" would never end.
             false
         }
