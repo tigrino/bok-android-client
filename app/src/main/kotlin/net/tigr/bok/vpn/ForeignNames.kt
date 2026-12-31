@@ -84,8 +84,11 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
         }
     }
 
-    /** What was asked through the previous network gets no answer any more. */
-    fun networkChanged() = synchronized(lock) { open.values.toList() }.forEach { finish(it, EMPTY) }
+    /** What was asked through the previous network gets no answer any more. Returns at once, because the thread of the caller serves Android. */
+    fun networkChanged() {
+        val asked = synchronized(lock) { open.values.toList() }
+        if (asked.isNotEmpty()) quietly { timer.execute { asked.forEach { finish(it, EMPTY) } } }
+    }
 
     private fun receive() {
         val packet = ByteArray(HEADER + MAX_QUERY)
@@ -117,7 +120,7 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
                 }
             }
         }
-        networkChanged()
+        synchronized(lock) { open.values.toList() }.forEach { finish(it, EMPTY) }
         timer.shutdownNow()
         blocking.shutdown()
     }

@@ -3,6 +3,7 @@ package net.tigr.bok
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import javax.crypto.Cipher
@@ -156,7 +157,7 @@ class NamesStoreTest {
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, start, 12))
                 cipher.updateAAD(authenticated.toByteArray())
-                cipher.doFinal(bytes, start + 12, bytes.size - start - 12)
+                cipher.pieces(bytes, start + 12)
             }.getOrNull()
             if (content != null) return start to String(content, Charsets.UTF_8)
         }
@@ -167,7 +168,7 @@ class NamesStoreTest {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, CleanState.key(CleanState.keyAliases().single()))
         cipher.updateAAD(authenticated.toByteArray())
-        val sealed = cipher.doFinal(content.toByteArray())
+        val sealed = cipher.pieces(content.toByteArray(), 0)
         file.writeBytes(file.readBytes().copyOf(start) + cipher.iv + sealed)
     }
 
@@ -334,5 +335,12 @@ class NamesStoreTest {
         assertTrue("$seen", seen.all { it != null && it.startsWith(text) })
         assertEquals("${text}50", names().load(idA))
         assertNotNull(names().load(idB))
+    }
+
+    /** The Keystore of Android 8 and 9 cannot take a large text at once. */
+    private fun Cipher.pieces(data: ByteArray, start: Int): ByteArray {
+        val result = ByteArrayOutputStream()
+        for (i in start until data.size step 4096) update(data, i, minOf(4096, data.size - i))?.let { result.write(it, 0, it.size) }
+        return result.toByteArray() + doFinal()
     }
 }
