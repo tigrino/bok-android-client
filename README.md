@@ -7,7 +7,7 @@ one. Bok is [Nebula](https://github.com/slackhq/nebula) with a disguise: the pac
 nodes exchange look like random data, so that filters which search for known VPN protocols
 find nothing to recognise.
 
-> **Status:** version 1.2.0 shows the groups of devices. It is tested thoroughly in an emulator with Android 8 to 16. Version 1.1.0 was
+> **Status:** version 1.3.0 takes over new settings from the administrator. It is tested thoroughly in an emulator with Android 8 to 16. Version 1.1.0 was
 > also tested briefly on two tablets with Android 15 and 16. How it does over weeks, on phones and with mobile data is not known yet, so keep
 > another way to your computers at first.
 
@@ -21,6 +21,9 @@ find nothing to recognise.
   names are looked up as without the VPN.
 - Show the groups of this device and of the others. Groups are part of a certificate, and a computer can use them to decide whom it lets in.
   It needs lighthouses with Bok 1.1.0 or newer for the groups of the others.
+- Take over a new certificate, new settings and new network keys that the administrator has put on the lighthouses, if the network allows it. The app goes back
+  to the previous ones if the new ones do not work, and asks before routes, name servers or the ending of the names change. For each network you can choose to be
+  asked every time, or never to fetch anything. It needs lighthouses with Bok 1.3.0 or newer.
 - Show which devices are connected, directly or through a relay, and name the likely cause
   if a connection fails.
 

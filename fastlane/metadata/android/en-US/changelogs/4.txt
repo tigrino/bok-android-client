@@ -1,0 +1,8 @@
+New settings from the administrator, together with Bok 1.3.0.
+
+- A new certificate, settings and network keys can reach your device by themselves
+- If they do not work, the app goes back to the previous ones
+- It asks before routes, name servers or the ending of the names change
+- For each network, choose: use automatically, ask first, or do not fetch
+
+The lighthouses need Bok 1.3.0 for this. Everything else works with older ones, too.
