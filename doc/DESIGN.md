@@ -51,7 +51,7 @@ accessibility service that the user has switched on. Section 12 lists the remain
 | `vpn.UpdateReceiver` | main | Restarts the VPN after an update of the app (section 6) |
 | `vpn.BokVpnService` | `:vpn` | Android's `VpnService`, runs the node |
 | `vpn.ControlService` | `:vpn` | Status for the screens, AIDL interface `IControl` |
-| `vpn.CheckService` | `:check`, isolated | Checks an import, creates requests, opens replies and invitations, AIDL interface `ICheck` |
+| `vpn.CheckService` | `:check`, isolated | Checks an import, creates requests, opens replies and invitations, reads the list of names, AIDL interface `ICheck` |
 
 Only `:vpn` and `:check` load the library. A crash of the library ends the process it happens in
 and nothing else. `:check` is an isolated process: it has no permissions, no access to the files of
@@ -71,7 +71,8 @@ of them can block and are never called on the main thread.
 interface BokCore {
     fun version(): String
     fun check(config: String, keys: String, pki: String?): String
-    fun start(config: String, keys: String, pki: String?, tunFd: Int, logFd: Int): String?
+    fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String?
+    fun names(config: String?, pki: String?, names: String?): String            // section 13
     fun await(): String?
     fun stop()
     fun rebind()
@@ -82,7 +83,9 @@ interface BokCore {
 }
 ```
 
-`start` owns `tunFd` from the call on, also if it fails. `start` returns an error or null.
+`startNames` owns `tunFd` and `namesFd` from the call on, also if it fails, and returns an error or null.
+`names` is the stored list of names or null, and `namesFd` one end of a socket pair, or -1 if the node
+answers no lookups (section 13). `bok_start`, which knows no names, is not used.
 `await` blocks until the node has stopped and returns the reason, or null after a normal stop.
 `stop` returns when the node has stopped and ends a start in progress. The library works on a
 duplicate of `logFd`, which stays with the caller.
@@ -90,11 +93,12 @@ duplicate of `logFd`, which stays with the caller.
 `bok_reload` is not used: a stored network is never edited, new keys or certificates come as a new
 import or by section 9. The functions for creating keys are not needed, because a request creates them.
 
-`version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1}`. If the number of the interface is not 1, every check and every start is
+`version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1, "names": 1}`. If the number of the interface or that of `names` is not 1, every check and every start is
 refused with a message that names the wrong version.
 
 ```kotlin
 fun interfaceOf(version: String): Int?   // null if the text cannot be read
+fun namesOf(version: String): Int?       // the same for "names"
 ```
 
 The library comes from the submodule `bok`, at a fixed commit. The build compiles it for all
@@ -105,7 +109,7 @@ to the process.
 - A small layer in C (JNI) passes all texts as UTF-8 in both directions, also characters outside the
   basic plane.
 - A text with a zero byte is refused before the library sees it, since it would be cut off there:
-  `check` returns the code `config`, `start` an error, and `tunFd` is closed as always.
+  `check` and `names` return the code `config`, `startNames` an error, and both descriptors are closed as always.
 - Missing `pki` reaches the library as NULL.
 - `await` returns at once if no node was started, and also if the node has ended before the call.
 - The results and texts of the library are described in sections 12.3 and 12.4 of `doc/DESIGN.md` in
@@ -128,7 +132,8 @@ data class Dns(val servers: List<String>, val searchDomains: List<String>, val m
 
 sealed interface CheckResult {
     data class Valid(val networks: List<Prefix>, val routes: List<Prefix>, val mtu: Int,
-        val deviceName: String, val notAfter: String, val dns: Dns?, val warnings: List<String>) : CheckResult
+        val deviceName: String, val notAfter: String, val dns: Dns?, val warnings: List<String>,
+        val names: Names? = null, val fingerprint: String? = null) : CheckResult    // section 13.7
     data class Invalid(val code: String, val error: String) : CheckResult
     companion object { fun parse(text: String): CheckResult }
 }
@@ -170,6 +175,12 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
 - `not_after` must be a time and the DNS servers addresses, which become canonical. Domains are cleaned
   like texts. More than 100 networks, 1000 routes, 100 warnings, or 16 entries in a list of `dns` are
   refused, because a hostile configuration could block the app with them.
+- `names` can be missing or null: `{"zones": ["bok"], "servers": ["10.20.30.1"], "search_domains": ["bok"], "hosts": [{"names": ["printer.bok"],
+  "addrs": ["192.0.2.10"]}]}`. `zones` has exactly one entry, and `names` of a host as well. Both must be DNS names in lower case: at most 253
+  characters, labels of letters, digits and hyphens, which neither begin nor end with a hyphen. `addrs` is required, `servers`,
+  `search_domains` and `hosts` can be missing. Addresses are treated like DNS servers, and search domains like those of `dns`. At most 16
+  entries for each list and 256 hosts are accepted. `fingerprint` is a field of `certificate` and can be missing. Everything else is
+  `Invalid` with the code `internal`: what the user is not shown must not take effect.
 - `NodeStatus.parse` reads
 
   ```
@@ -189,14 +200,19 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
 A network consists of an id (UUID), a name, the configuration (YAML), the network keys, the
 optional PEM texts `ca`, `cert` and `key` as JSON (`pki`), the apps that stay outside the VPN, and
 what the user has seen and confirmed at the import: expiry of the certificate, whether the VPN
-carries all traffic, its routes as returned by `tunRoutes`, and its DNS servers.
+carries all traffic, its routes as returned by `tunRoutes`, its DNS servers, and what it does with names (section 13.2).
 
 ```kotlin
 package net.tigr.bok.data
 class Network(val id: String, val name: String, val config: String, val keys: String,
     val pki: String?, val notAfter: String, val allTraffic: Boolean, val routes: List<String>,
-    val dnsServers: List<String>, val excludedApps: Set<String> = emptySet()) {
+    val dnsServers: List<String>, val excludedApps: Set<String> = emptySet(),
+    val created: String? = null, val renewedBy: String? = null,          // section 9
+    val deviceName: String? = null, val addresses: List<String>? = null, // null for networks from older versions
+    val agreed: Agreement? = null) {                                     // section 13.7, null for networks from 1.0.0
     fun withExcludedApps(apps: Set<String>): Network
+    fun withAgreement(agreement: Agreement): Network
+    val publicPki: String?               // pki without the private key, null if pki is null
     fun toJson(): String
     companion object {
         fun fromJson(id: String, text: String): Network
@@ -205,7 +221,8 @@ class Network(val id: String, val name: String, val config: String, val keys: St
 }
 /** What the screens need. It contains no secret. */
 data class Summary(val id: String, val name: String, val notAfter: String, val allTraffic: Boolean,
-    val routes: List<String>, val dnsServers: List<String>, val excludedApps: Set<String>)
+    val routes: List<String>, val dnsServers: List<String>, val excludedApps: Set<String>,
+    val addresses: List<String>? = null, val agreed: Agreement? = null)
 data class Listing(val networks: List<Summary>, val lost: Int, val unavailable: Int)
 sealed interface Loaded {
     class Found(val network: Network) : Loaded
@@ -224,7 +241,8 @@ class NetworkStore(context: Context) {
 }
 ```
 
-- `toJson` and `fromJson` keep everything except the id. `toString` contains no secret.
+- `toJson` and `fromJson` keep everything except the id. `toString` contains no secret. The agreement is the field `names`. If it is
+  missing or null, `agreed` is null.
 - `pki` puts the texts that are not blank into JSON with the names `ca`, `cert` and `key`, and
   returns null if all are blank. An omitted field is taken from the configuration by the library.
 - Every network is one file, encrypted with AES-256-GCM. The id is authenticated with the content,
@@ -256,6 +274,7 @@ an unclear state. The log is the exception: it is not essential, so its errors a
 | networks, `activeId` | main process |
 | `wish`, last error | `:vpn`, and the main process only after `:vpn` has gone or when the user dismisses the error |
 | log | `:vpn`. The main process only empties it |
+| lists of names (section 13.4) | `:vpn`. The main process only removes them |
 
 ## 5. Connection
 
@@ -269,11 +288,11 @@ disconnect. It then
 
 1. waits until `GuardService` is connected (section 6), for at most five seconds,
 2. loads the network, calls `check`, and compares the result with what the user has confirmed: if the
-   routes, the DNS servers or the statement about all traffic differ, it refuses the network and
+   routes, the DNS servers, the agreement about names or the statement about all traffic differ, it refuses the network and
    asks for a new import,
 3. creates the tun device (section 5.2), which replaces the one of a previous network without a gap,
 4. ends the node of the previous network, if there is one, and waits until it has stopped,
-5. calls `start` and waits for the end of the node in a thread of its own.
+5. stores the names of the previous node (section 13.4), calls `startNames` and waits for the end of the node in a thread of its own.
 
 While a network is being connected, the screens show it as "Connecting", also if the node of another
 network still runs. If step 2 fails while another network is connected, that network stays
@@ -294,7 +313,7 @@ meanwhile, creating the foreground service or the tun device fails. The error sa
 | Addresses | `networks` |
 | Routes | `tunRoutes(networks, routes)` |
 | MTU | `mtu` |
-| DNS | servers and search domains, if `dns` is not null |
+| DNS | servers and search domains, see section 13.1 |
 | Excluded apps | always the app itself, and those chosen by the user. Uninstalled ones are skipped |
 | Metered | like the network below |
 
@@ -773,8 +792,8 @@ contain addresses, among them those of lighthouses, so the app warns before shar
 
 | Kind | Covers |
 |---|---|
-| Unit tests on the computer | Functions and classes of sections 3, 5.2, 6 (`restartDelay`), 7 and 9.1, and the JSON of sections 4 and 9.2 |
-| Tests on a device or emulator | Sections 4, 5, 6, 8 and 9 with a real Keystore and VPN service |
+| Unit tests on the computer | Functions and classes of sections 3, 5.2, 6 (`restartDelay`), 7, 9.1 and 13.7, and the JSON of sections 4 and 9.2 |
+| Tests on a device or emulator | Sections 4, 5, 6, 8, 9 and 13 with a real Keystore and VPN service |
 | With the library on a device or emulator | Section 3: every function through JNI, repeated starts, descriptors, the library in the isolated process |
 | With a Bok node, *planned* | Traffic, change of the network, sleep, battery, ARM devices, the added default route of section 5.2 |
 
@@ -791,10 +810,10 @@ Gaps:
 - If Android ends or freezes the main process in the seconds after a crash, the VPN may stay off without a
   notification.
 - Before the first unlock after a restart, there is no VPN, because the keys are not available.
-- Android has no split DNS for VPN apps. With DNS servers, all names of the apps inside the VPN go
-  to them, whatever `matchDomains` says.
+- Android has no split DNS for VPN apps. If the node answers no lookups (section 13.1) but the configuration has DNS servers, all names of
+  the apps inside the VPN go to them, whatever `matchDomains` says.
 - After a renewal the previous settings are gone. If the new ones do not work, another request is needed.
-- Without DNS servers in the configuration, names are looked up in the network below, also with a full
+- Without DNS servers in the configuration, names that do not belong to the network are looked up in the network below, also with a full
   tunnel.
 
 Remaining risks:
@@ -890,6 +909,7 @@ The text `stored` of the library is kept for each network in a file of its own i
   one is started. The answer contains in `node` the fingerprint of the certificate of its node. It is stored only if this is the certificate
   of the network. The order and this comparison both prevent that the list of one network is stored for another.
 - The fingerprint of the network comes from `certificate.fingerprint` of `check`.
+- Without lookups there is no socket and so no kind 3. The list is then read once a minute.
 - The stored list is read after the last one was written. It is written only if it has changed, at most once in 10 seconds, and the last one before the service ends.
 - `:vpn` never creates the key, and writes only for a network that still exists. Lists count neither for the creation of the key nor for lost networks (section 4). The main process
   removes the list with its network, and lists whose network has no file. It never touches unfinished files of `:vpn`.
@@ -902,7 +922,8 @@ The page of a network shows its devices, connected or not: name, addresses, whet
 - **Source:** always `names` in `:check` with the stored settings and the stored list, when the page is opened and when the stored list has changed. `key` is removed from `pki` before. Configuration and list are passed
   through descriptors, and the result comes back in the same way with at most 2 MiB, because Android limits what it transfers at once. Each end of a pipe has a thread of its own. The call has the same 20 seconds
   as a check, and does not run while a request creates keys.
-- Whether a device is connected, and how, comes from `status`, compared by address. Connected devices that are not in the list are shown as well, with the name in their certificate. So nothing is missing in comparison to
+- The network is checked as well if it comes from 1.0.0, to find out whether *Use names* is offered.
+- Whether a device is connected, and how, comes from `status`, compared by address. A fixed name has no certificate, so nothing is said about a connection to it. This device is marked. Connected devices that are not in the list are shown as well, with the name in their certificate. So nothing is missing in comparison to
   1.0.0 if the lighthouses have an older version.
 - Without a list: "The names come from the lighthouse when you are connected", or "This network has no names" if `names` is null.
 - A tap on a device offers *Copy name*, *Copy address* and, if possible, *Open in browser*.
@@ -948,26 +969,39 @@ The network counts as connected. If a fixed provider keeps the servers of `dns` 
 
 ```kotlin
 // core
-data class FixedName(val names: List<String>, val addresses: List<String>)
-data class Names(val zones: List<String>, val servers: List<String>, val searchDomains: List<String>, val hosts: List<FixedName>)    // in CheckResult.Valid, null if missing
+data class FixedName(val name: String, val addresses: List<String>)
+data class Names(val zone: String, val servers: List<String>, val searchDomains: List<String>, val hosts: List<FixedName>)    // in CheckResult.Valid, null if missing
 data class Host(val names: List<String>, val certificate: String?, val addresses: List<String>, val problem: String?)
 sealed interface HostList {
-    data class Hosts(val zones: List<String>, val hosts: List<Host>) : HostList
+    data class Hosts(val zone: String?, val hosts: List<Host>) : HostList
     data class Failed(val code: String) : HostList
     companion object { fun parse(text: String): HostList }
 }
 data class StoredNames(val node: String, val text: String)
 fun storedNames(text: String): StoredNames?      // only the fields "node" and "stored" of the answer, null if one is missing
-interface BokCore {
-    fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String?
-    fun names(config: String?, pki: String?, names: String?): String
+/** What the user has agreed to. zone is null if names is null in the result of check. The two lists of domains are those of dns. */
+data class Agreement(val zone: String?, val hosts: List<FixedName>, val searchDomains: List<String>, val matchDomains: List<String>)
+fun CheckResult.Valid.agreement(): Agreement
+enum class LookupsOff { NO_NAMES, NOT_AGREED, NO_SERVERS, PROVIDER }    // the first that applies, in this order
+fun lookupsOff(checked: CheckResult.Valid, agreed: Agreement?, provider: Boolean): LookupsOff?    // null: lookups are on
+fun isPublicZone(zone: String): Boolean                                 // needs the check box of section 13.2
+/** An entry of the list on the screen: the devices of hosts, then the peers that are not among them. own are the addresses of this device. */
+data class Device(val name: String?, val certificate: String?, val addresses: List<String>, val problem: String?, val peer: Peer?,
+    val own: Boolean = false)
+fun devices(hosts: List<Host>, peers: List<Peer>, own: List<String>): List<Device>
+fun suggestedName(model: String): String                                // "Pixel 8" becomes "pixel-8", at most 63 characters
+// vpn
+data class Running(val id: String?, val off: LookupsOff?, val excludedApps: Set<String>, val lists: Int) {
+    fun toJson(): String
+    companion object { fun parse(text: String): Running }               // a text that cannot be read: nothing runs
 }
 // AIDL
-IControl { String running(); }      // JSON: id, lookups, excluded apps, and a number that grows with each stored list
+IControl { String running(); }      // Running as JSON. lists changes with each stored list. id is null while a network is being connected
 ICheck { ParcelFileDescriptor names(in ParcelFileDescriptor input); }
 ```
 
-`startNames` owns `tunFd` and `namesFd` in every case, like `start`. The parser follows the rules of section 3.1, except that long lists are cut and never refused: at most 2000 devices, and 16 addresses for each. `names` has at most one entry today. One
+`startNames` owns `tunFd` and `namesFd` in every case, like `start`. The parser follows the rules of section 3.1, except that long lists are cut and never refused: at most 2000 devices, and 16 addresses for each. Names that are no DNS names, addresses that are none, and entries without
+certificate and name are left out. `names` has at most one entry today. One
 odd certificate must not hide all others. A library without `"names": 1` is refused like one with a wrong interface.
 
 ### 13.8 Limits and remaining risks

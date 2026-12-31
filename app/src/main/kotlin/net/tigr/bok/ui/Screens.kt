@@ -235,7 +235,8 @@ fun NetworkScreen(
                         Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
                     }
                     Text(stringResource(R.string.carries, network.routes.joinToString()))
-                    network.agreed?.zone?.let { Text(stringResource(R.string.zone, it)) }
+                    // The notice says why it is not so at the moment.
+                    if (!current || connection.running.off == null) network.agreed?.zone?.let { Text(stringResource(R.string.zone, it)) }
                     // With a fixed provider for Private DNS, these servers are not used.
                     if (network.dnsServers.isNotEmpty() && connection.provider == null) {
                         val lookups = current && connection.running.off == null
