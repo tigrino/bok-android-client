@@ -16,6 +16,8 @@ import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 import net.tigr.bok.core.ReplyResult
 import net.tigr.bok.core.RequestResult
@@ -254,8 +256,22 @@ fun fromText(word: String, text: String): ByteArray {
 
 private const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-/** PBKDF2-HMAC-SHA256 with 65536 iterations, 32 bytes. */
+private val pbkdf2Lock = Any()
+
+/**
+ * PBKDF2-HMAC-SHA256 with 65536 iterations, 32 bytes. Android's own function takes only text. For other values, each step
+ * leaves native memory behind that is freed late. In several threads at once that was more than 1 GB, and Android ended the
+ * process of the tests. So only one thread calculates at a time.
+ */
 fun pbkdf2(value: ByteArray, salt: ByteArray): ByteArray {
+    if (value.isNotEmpty() && value.all { it in 1..126 }) {
+        val text = String(value, Charsets.US_ASCII).toCharArray()
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(PBEKeySpec(text, salt, 65536, 256)).encoded
+    }
+    return synchronized(pbkdf2Lock) { pbkdf2InSteps(value, salt) }
+}
+
+private fun pbkdf2InSteps(value: ByteArray, salt: ByteArray): ByteArray {
     val mac = hmac(value)
     var block = mac.doFinal(salt + byteArrayOf(0, 0, 0, 1))
     val sum = block.copyOf()
