@@ -10,6 +10,8 @@ import android.net.ConnectivityManager
 import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
@@ -147,7 +149,6 @@ class BokVpnService : VpnService() {
                 if (field == value) return
                 field = value
                 foreignNames?.networkChanged()
-                post { updates.belowIs(value) }
             }
 
         override fun onAvailable(network: Network) {
@@ -173,11 +174,38 @@ class BokVpnService : VpnService() {
         }
     }
 
+    /** Tells when something has changed with the networks below the VPN. */
+    private val outsideCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = lookSoon()
+        override fun onLost(network: Network) = lookSoon()
+
+        // Android decides about the default network a moment later.
+        private fun lookSoon() {
+            try {
+                starter.schedule({ safely(::look) }, 1, TimeUnit.SECONDS)
+            } catch (e: RejectedExecutionException) {
+                // The service has ended.
+            }
+        }
+    }
+
+    /** Updates count time only with a network. The default network that [networkCallback] gets can be this VPN itself. */
+    private fun look() {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val below = connectivity.activeNetwork?.takeIf {
+            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
+        }
+        updates.look(below)
+    }
+
     override fun onCreate() {
         super.onCreate()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
         starter.scheduleWithFixedDelay(::everyMinute, 0, 1, TimeUnit.MINUTES)
-        starter.scheduleWithFixedDelay({ safely { updates.look() } }, LOOK_S, LOOK_S, TimeUnit.SECONDS)
+        starter.scheduleWithFixedDelay({ safely(::look) }, 0, LOOK_S, TimeUnit.SECONDS)
+        // A request without other wishes leaves out every VPN.
+        val outside = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+        getSystemService(ConnectivityManager::class.java).registerNetworkCallback(outside, outsideCallback)
         Node.updates = updates
     }
 
@@ -677,6 +705,7 @@ class BokVpnService : VpnService() {
         // Only after the wish is gone, because the guard would restart the VPN otherwise.
         if (guarded) unbindService(guard)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
+        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(outsideCallback)
         Node.updates = null
         starter.shutdownNow()
         stopper.execute {

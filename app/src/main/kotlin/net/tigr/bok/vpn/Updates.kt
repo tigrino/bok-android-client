@@ -188,10 +188,6 @@ class Updates(context: Context, private val log: LogFile, private val notificati
         }
     }
 
-    /** To be called every 30 seconds, and before a change of the network is handled. */
-    fun look() {
-        run?.let(::look)
-    }
 
     private fun look(run: Run) {
         val now = SystemClock.uptimeMillis()
@@ -243,14 +239,13 @@ class Updates(context: Context, private val log: LogFile, private val notificati
         }
     }
 
-    /** The default network below the VPN is another one, or null if there is none. */
-    fun belowIs(network: android.net.Network?) {
-        look()
+    /** To be called every 30 seconds and after a change of the networks. [network] is the one below the VPN, or null if there is none. */
+    fun look(network: android.net.Network?) {
+        run?.let(::look)
         below = network
         if (network == null || network == known) return
         val first = known == null
         known = network
-        log.add("network below the VPN: $network")
         val run = run ?: return
         val change = run.network.change ?: return
         if (first || run.next != null || run.reached && change.running == Version.NEW) return
