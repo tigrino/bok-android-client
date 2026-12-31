@@ -7,8 +7,8 @@ one. Bok is [Nebula](https://github.com/slackhq/nebula) with a disguise: the pac
 nodes exchange look like random data, so that filters which search for known VPN protocols
 find nothing to recognise.
 
-> **Status:** version 1.0.0 is the first release. It is tested thoroughly in an emulator, and briefly on
-> one tablet with Android 16. How it does over weeks, on other devices and with mobile data is not known yet, so keep
+> **Status:** version 1.1.0 adds the names of devices. It is tested thoroughly in an emulator with Android 8 to 16, and briefly on
+> two tablets with Android 15 and 16. How it does over weeks, on phones and with mobile data is not known yet, so keep
 > another way to your computers at first.
 
 ## What it does

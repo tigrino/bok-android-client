@@ -1023,4 +1023,5 @@ odd certificate must not hide all others. A library without `"names": 1` is refu
 - While the VPN is off or being connected, a name can go to the DNS server of the network below. "Block connections without VPN" reduces that. There are reports that Android lets lookups pass in spite of it.
 - An open tab or a bookmark with `http://nas.bok/` can be loaded again while the VPN is off. A hostile WLAN can then answer, and gets the cookies of the page. Only HTTPS on the device prevents this.
 - With lookups on, an app that asks hundreds of names a second can disturb the lookups of others.
-- Measured so far only with Android 15 and Chrome 124. Android 8, 9, 10 and 16 have to be tested: answers larger than the MTU, the search domain, the refusal of port 853, and when `privateDnsServerName` appears.
+- Names, also bare ones, were tried in the emulator with Android 8, 9, 10, 15 and 16, and on two tablets with Android 15 and 16. Answers larger than the MTU, the refusal of port 853 and when `privateDnsServerName` appears were measured only with
+  Android 15, the address bar only with Chrome 124.
