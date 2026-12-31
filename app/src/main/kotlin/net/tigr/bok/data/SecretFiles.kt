@@ -7,7 +7,9 @@ import android.security.keystore.KeyProperties
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.channels.FileChannel
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
@@ -75,7 +77,7 @@ internal class SecretFiles(
         }
     }
 
-    /** Call it with [LOCK] held. */
+    /** Call it within [locked], except for lists of names, which have only one writer. */
     fun write(id: String, text: String) {
         require(isId(id)) { "not an id" }
         try {
@@ -93,8 +95,7 @@ internal class SecretFiles(
     }
 
     /**
-     * If the process dies while a file is written, an unfinished one with keys remains. Call it with [LOCK]
-     * held, and only in the process that writes.
+     * If the process dies while a file is written, an unfinished one with keys remains. Call it within [locked].
      */
     fun deleteRemains() = all.flatMap { it.listFiles().orEmpty().asList() }.filter { !isId(it.name) }.forEach { it.delete() }
 
@@ -147,8 +148,37 @@ internal class SecretFiles(
         const val NETWORKS = "networks"
         const val REQUESTS = "requests"
 
-        /** Changes of all directories happen one after the other. */
-        val LOCK = Any()
+        private val LOCK = Any()
+
+        /** How many calls of [locked] are inside each other. Protected by [LOCK]. */
+        private var depth = 0
+        private var channel: FileChannel? = null
+
+        /**
+         * Changes of all directories happen one after the other, also those of the other process. Android releases the lock when a process
+         * ends. Only the outermost call opens and closes the file, because closing it anywhere would release the lock of the whole process.
+         */
+        fun <T> locked(context: Context, action: () -> T): T = synchronized(LOCK) {
+            if (depth == 0) {
+                val opened = FileOutputStream(File(context.noBackupFilesDir, "lock")).channel
+                try {
+                    opened.lock()
+                } catch (e: IOException) {
+                    opened.close()
+                    throw e
+                }
+                channel = opened
+            }
+            depth++
+            try {
+                action()
+            } finally {
+                if (--depth == 0) {
+                    channel?.close()
+                    channel = null
+                }
+            }
+        }
 
         private const val PROVIDER = "AndroidKeyStore"
         private const val ALIAS = "networks"

@@ -152,6 +152,8 @@ class InvitationResultTest {
         override fun enrollRequest(name: String) = unused()
         override fun enrollOpen(state: String, reply: String, knownCa: String?) = unused()
         override fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?) = unused()
+        override fun updateBegin(used: String?, seen: String?, ask: Boolean, problem: String?, problemWith: String?) = unused()
+        override fun updateWait() = unused()
     }.inviteError()
 
     @Test

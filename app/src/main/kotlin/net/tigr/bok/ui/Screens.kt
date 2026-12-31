@@ -131,6 +131,11 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, renew: (String) 
                     TextButton({ model.dismissProblem() }) { Text(stringResource(R.string.dismiss)) }
                 }
             }
+            model.question?.let { question ->
+                item("question") {
+                    QuestionCard(listing.networks.find { it.id == question.id }?.name) { open("question:" + question.id) }
+                }
+            }
             if (listing.lost > 0 || requests.lost > 0) item {
                 if (listing.lost > 0) ErrorText(pluralStringResource(R.plurals.networks_lost, listing.lost, listing.lost))
                 if (requests.lost > 0) ErrorText(pluralStringResource(R.plurals.requests_lost, requests.lost, requests.lost))
@@ -191,7 +196,8 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, renew: (String) 
 
 @Composable
 fun NetworkScreen(
-    model: MainViewModel, network: Summary, connect: (String) -> Unit, renew: () -> Unit, openApps: () -> Unit, back: () -> Unit,
+    model: MainViewModel, network: Summary, connect: (String) -> Unit, renew: () -> Unit, openApps: () -> Unit, openQuestion: () -> Unit,
+    back: () -> Unit,
 ) {
     val context = LocalContext.current
     val connection = model.connection
@@ -217,7 +223,8 @@ fun NetworkScreen(
     asking?.let { checked ->
         UseNamesQuestion(checked) { yes ->
             asking = null
-            if (yes) model.useNames(network.id, checked) else checked.zoneConfirmed = false
+            val compared = examined?.takeIf { it.offer === checked }?.network
+            if (yes && compared != null) model.useNames(compared, checked) else checked.zoneConfirmed = false
         }
     }
     selected?.let { DeviceDialog(model, network, it) { selected = null } }
@@ -232,6 +239,7 @@ fun NetworkScreen(
                 )
                 Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
                     connection.problem?.takeIf { it.id == network.id }?.let { ErrorText(it.text) }
+                    if (model.question?.id == network.id) QuestionCard(null, openQuestion)
                     NamesNotice(connection, network, examined?.offer?.let { offer -> { asking = offer } })
                     // Otherwise the notice offers it.
                     if (!current) examined?.offer?.let { offer ->
@@ -270,6 +278,10 @@ fun NetworkScreen(
                 if (current && devices.isEmpty()) Text(stringResource(R.string.no_devices), Modifier.padding(horizontal = 16.dp))
             }
             items(devices) { device -> DeviceItem(device) { selected = device } }
+            item {
+                if (examined?.updates == true) FetchChoice(network) { model.choose(network.id, it) }
+                Column(Modifier.padding(horizontal = 16.dp)) { SettingsHistory(network) }
+            }
             item {
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.renew)) },

@@ -58,6 +58,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.Fetch
 import net.tigr.bok.core.sameCheck
 import net.tigr.bok.data.Request
 
@@ -262,7 +263,7 @@ private fun ReplyResultFields(model: MainViewModel, request: Request) {
         Text(stringResource(R.string.checking))
         return
     }
-    CheckedResult(checked)
+    CheckedResult(checked, fetch = model.listing?.networks?.find { it.id == request.id }?.fetch ?: Fetch.AUTOMATIC)
     if (checked.result !is CheckResult.Valid) {
         Text(stringResource(R.string.reply_not_stored))
         Button({ joining.checkAgain() }, enabled = !joining.busy) { Text(stringResource(R.string.check_again)) }

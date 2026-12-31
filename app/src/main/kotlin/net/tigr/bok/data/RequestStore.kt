@@ -61,12 +61,12 @@ data class RequestSummary(val id: String, val renewal: Boolean, val name: String
 data class RequestListing(val requests: List<RequestSummary>, val lost: Int, val unavailable: Int)
 
 /** Keeps the open requests, encrypted like the networks. Only the main process uses it. */
-class RequestStore(context: Context) {
+class RequestStore(private val context: Context) {
     private val files = SecretFiles(context, SecretFiles.REQUESTS, PURPOSE)
     private val networks = NetworkStore(context)
 
     /** Also removes requests whose result was stored, but which a crash has kept from being deleted. */
-    fun list(): RequestListing = synchronized(SecretFiles.LOCK) {
+    fun list(): RequestListing = SecretFiles.locked(context) {
         files.deleteRemains()
         val all = files.ids().map(::read)
         val (finished, open) = all.mapNotNull { (it as? Content.Found)?.value }.partition(::isFinished)
@@ -82,7 +82,7 @@ class RequestStore(context: Context) {
     fun load(id: String): Request? = (read(id) as? Content.Found)?.value
 
     /** There is only one request for a new network, so another one is deleted after this one is stored. */
-    fun save(request: Request): Unit = synchronized(SecretFiles.LOCK) {
+    fun save(request: Request): Unit = SecretFiles.locked(context) {
         files.write(request.id, request.toJson())
         if (!request.renewal) {
             files.ids().filter { it != request.id && load(it)?.renewal == false }.forEach(files::delete)
@@ -90,11 +90,11 @@ class RequestStore(context: Context) {
     }
 
     /** Changes a stored request. Does nothing if it is gone or cannot be read. */
-    fun change(id: String, edit: (Request) -> Request): Unit = synchronized(SecretFiles.LOCK) {
+    fun change(id: String, edit: (Request) -> Request): Unit = SecretFiles.locked(context) {
         load(id)?.let { files.write(id, edit(it).toJson()) }
     }
 
-    fun delete(id: String): Unit = synchronized(SecretFiles.LOCK) { files.delete(id) }
+    fun delete(id: String): Unit = SecretFiles.locked(context) { files.delete(id) }
 
     /** See [NetworkStore.deleteLost]. */
     fun deleteLost() = networks.deleteLost()

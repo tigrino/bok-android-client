@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.Fetch
 import net.tigr.bok.core.Groups
 import net.tigr.bok.core.Health
 import net.tigr.bok.core.HealthTracker
@@ -36,6 +37,7 @@ import net.tigr.bok.core.HostList
 import net.tigr.bok.core.LookupsOff
 import net.tigr.bok.core.NodeStatus
 import net.tigr.bok.core.Takeover
+import net.tigr.bok.core.UpdateQuestion
 import net.tigr.bok.core.agreement
 import net.tigr.bok.core.isPublicZone
 import net.tigr.bok.core.lookupsOff
@@ -92,6 +94,10 @@ class Examined(
     val hasNames: Boolean?,
     /** For the question whether to use the names, or null if nothing has to be asked. */
     val offer: Checked?,
+    /** Whether the settings let the network fetch new ones, null if that is not known. */
+    val updates: Boolean?,
+    /** What was checked. */
+    val network: Network,
 )
 
 /** The input of the import page. It is never saved by Android, because it contains secrets. */
@@ -131,7 +137,7 @@ class Checked(val result: CheckResult, val takeover: Takeover?) {
     /** The network to store, or null if it was refused or not confirmed. */
     fun network(
         id: String, name: String, config: String, keys: String, pki: String?,
-        excludedApps: Set<String> = emptySet(), created: String? = null, renewedBy: String? = null,
+        excludedApps: Set<String> = emptySet(), created: String? = null, renewedBy: String? = null, fetch: Fetch = Fetch.AUTOMATIC,
     ): Network? {
         val valid = result as? CheckResult.Valid ?: return null
         if (takeover == null || !confirmed) return null
@@ -140,7 +146,7 @@ class Checked(val result: CheckResult, val takeover: Takeover?) {
             notAfter = valid.notAfter, allTraffic = takeover.allTraffic,
             routes = takeover.routes.map { it.toString() }, dnsServers = takeover.dnsServers,
             excludedApps = excludedApps, created = created, renewedBy = renewedBy, deviceName = valid.deviceName,
-            addresses = valid.addresses, agreed = valid.agreement(),
+            addresses = valid.addresses, agreed = valid.agreement(), fetch = fetch,
         )
     }
 }
@@ -171,6 +177,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     var saving by mutableStateOf(false)
         private set
     var version by mutableStateOf("")
+        private set
+
+    /** An update of the connected network that waits for a decision. */
+    var question by mutableStateOf<UpdateQuestion?>(null)
         private set
 
     private val lastError = LastError(app)
@@ -221,7 +231,12 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** In the same order as the changes, so that an older list never replaces a newer one. */
     fun reload() = viewModelScope.launch {
         changes.withLock {
-            val (networks, open) = withContext(Dispatchers.IO) { store.list() to requestStore.list() }
+            val (networks, open) = try {
+                withContext(Dispatchers.IO) { store.list() to requestStore.list() }
+            } catch (e: IOException) {
+                // For example because the storage is full. The app has to be usable anyway.
+                withContext(Dispatchers.IO) { store.list() } to (requests ?: RequestListing(emptyList(), 0, 0))
+            }
             listing = networks
             requests = open
         }
@@ -264,6 +279,15 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             id == it.before && SystemClock.elapsedRealtime() < it.until && (problem == null || problem == it.shown.problem)
         }
         if (waiting == null) command = null
+        val before = connection.running
+        if (running.settings != before.settings) reload()
+        if (c == null || running.question != before.question) question = if (c == null) null else withContext(Dispatchers.IO) {
+            try {
+                UpdateQuestion.parse(c.question())
+            } catch (e: RemoteException) {
+                null
+            }
+        }
         // Between two steps of a start, the library can be without a node.
         connection = waiting?.shown
             ?: Connection(id, if (id != null && health == Health.OFF) Health.CONNECTING else health, status, problem, running, provider)
@@ -312,6 +336,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             groups = valid?.groups,
             hasNames = valid?.let { it.names != null },
             offer = checked.takeIf { network.agreed == null && valid != null && lookupsOff(valid, null, false) == LookupsOff.NOT_AGREED },
+            updates = valid?.updates,
+            network = network,
         )
     }
 
@@ -329,11 +355,32 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** The user has agreed to what [checked] says about names. */
-    fun useNames(id: String, checked: Checked) {
+    fun useNames(network: Network, checked: Checked) {
         val agreement = (checked.result as? CheckResult.Valid)?.agreement() ?: return
         change {
-            store.change(id) { it.withAgreement(agreement) }
-            BokVpnService.changed(app, id)
+            // An update can have changed the names meanwhile. The page shows them then and asks again.
+            if (store.step(network) { it.withAgreement(agreement) } != null) BokVpnService.changed(app, network.id)
+        }
+    }
+
+    /** The user decides whether new settings of the administrator are used without a question. */
+    fun choose(id: String, fetch: Fetch) = change {
+        store.change(id) { it.withFetch(fetch) }
+        try {
+            control?.updatesChanged(id)
+        } catch (e: RemoteException) {
+            // The next start reads the choice.
+        }
+    }
+
+    fun answer(question: UpdateQuestion, use: Boolean) {
+        this.question = null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                control?.answer(question.id, question.created, question.present, use)
+            } catch (e: RemoteException) {
+                // The library delivers the update again after the next start.
+            }
         }
     }
 

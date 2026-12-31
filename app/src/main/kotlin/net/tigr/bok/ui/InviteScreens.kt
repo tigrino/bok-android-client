@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.Fetch
 
 /** The ways to a new network. */
 @Composable
@@ -201,7 +202,7 @@ private fun ResultFields(inviting: Inviting) {
     if (checked.result is CheckResult.Valid) {
         Text(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.headlineSmall)
     }
-    CheckedResult(checked, confirm = false)
+    CheckedResult(checked, confirm = false, fetch = update?.stored?.fetch ?: Fetch.AUTOMATIC)
     if (checked.result !is CheckResult.Valid) {
         Button({ inviting.checkAgain() }, enabled = !inviting.busy) { Text(stringResource(R.string.check_again)) }
         OutlinedButton({ inviting.scanAgain() }) { Text(stringResource(R.string.scan_again)) }

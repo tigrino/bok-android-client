@@ -6,9 +6,12 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import android.util.Log
 import java.io.ByteArrayOutputStream
+import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
@@ -33,6 +36,12 @@ private class FakeBok : BokCore {
 
         @Volatile
         var started = false
+
+        /** For [updateWait]. A text that is empty ends the waiting. */
+        val events = LinkedBlockingQueue<String>()
+
+        @Volatile
+        var began = false
     }
 
     private var node: Node? = null
@@ -51,7 +60,7 @@ private class FakeBok : BokCore {
     // Android has a function for this only from version 9 on.
     private val isolated = Process.myUid() % 100_000 >= 99_000
 
-    override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE},"enroll":${BokCore.ENROLL},"invite":${BokCore.INVITE},"names":${BokCore.NAMES}}"""
+    override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE},"enroll":${BokCore.ENROLL},"invite":${BokCore.INVITE},"names":${BokCore.NAMES},"update":${BokCore.UPDATE}}"""
 
     // MOCK-UP. The code differs each time, because the app recognises a finished renewal by it.
     // The name "crash" ends the process, a name with a wrong length is refused.
@@ -290,6 +299,7 @@ private class FakeBok : BokCore {
     }
 
     private fun finish(ended: Node, reason: String?) {
+        ended.events.put("")
         ended.tun.close()
         synchronized(ended) { ended.socket?.close() }
         synchronized(this) {
@@ -311,6 +321,43 @@ private class FakeBok : BokCore {
     }
 
     override fun rebind() = Unit
+
+    // MOCK-UP of the updates. These lines control a node after the first updateBegin:
+    //     #reached SECONDS        a lighthouse answers after this time. Without the line, none ever does
+    //     #update SECONDS JSON    the event "update" with these fields follows this time after the start of the node, but never before
+    //                             "reached". Nothing comes if its "created" is not later than "seen", or if ask is false. May be repeated
+    // Each call is written to the log of Android with the tag BokStandin, without the content of the settings.
+    override fun updateBegin(used: String?, seen: String?, ask: Boolean, problem: String?, problemWith: String?): String? {
+        Log.i("BokStandin", "updateBegin used=$used seen=$seen ask=$ask problem=$problem with=$problemWith")
+        val node = synchronized(this) { node }?.takeIf { it.started } ?: return "no node with names is running"
+        if (node.began) return null
+        node.began = true
+        val lines = node.config.lines()
+        val reached = lines.firstOrNull { it.startsWith("#reached ") }?.substringAfter(' ')?.trim()?.toLong() ?: return null
+        thread(isDaemon = true) {
+            Thread.sleep(reached * 1000)
+            node.events.put("""{"event":"reached"}""")
+        }
+        if (!ask) return null
+        for (line in lines.filter { it.startsWith("#update ") }) {
+            val (seconds, fields) = line.removePrefix("#update ").split(' ', limit = 2)
+            val event = JSONObject(fields).put("event", "update")
+            if (seen != null && Instant.parse(event.getString("created")) <= Instant.parse(seen)) continue
+            thread(isDaemon = true) {
+                Thread.sleep(maxOf(seconds.toLong(), reached) * 1000 + 100)
+                node.events.put(event.toString())
+            }
+        }
+        return null
+    }
+
+    override fun updateWait(): String? {
+        val node = synchronized(this) { node } ?: return null
+        val event = node.events.take()
+        // Every further call returns as well.
+        if (event.isEmpty()) node.events.put("")
+        return event.ifEmpty { null }
+    }
 
     override fun status(): String {
         val node = synchronized(this) { node } ?: return """{"state":"stopped"}"""

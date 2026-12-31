@@ -39,6 +39,11 @@ private object NativeBok : BokCore {
     override fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?) =
         Native.inviteOpen(invitation.toByteArray(), scanned, password?.toByteArray(), knownCa?.toByteArray()).text().orEmpty()
 
+    override fun updateBegin(used: String?, seen: String?, ask: Boolean, problem: String?, problemWith: String?) =
+        Native.updateBegin(used?.toByteArray(), seen?.toByteArray(), ask, problem?.toByteArray(), problemWith?.toByteArray()).text()
+
+    override fun updateWait() = Native.updateWait().text()
+
     private fun ByteArray?.text() = this?.toString(Charsets.UTF_8)
 }
 
@@ -61,4 +66,8 @@ private object Native {
     @JvmStatic external fun enrollRequest(name: ByteArray): ByteArray?
     @JvmStatic external fun enrollOpen(state: ByteArray, reply: ByteArray, knownCa: ByteArray?): ByteArray?
     @JvmStatic external fun inviteOpen(invitation: ByteArray, scanned: Boolean, password: ByteArray?, knownCa: ByteArray?): ByteArray?
+    @JvmStatic external fun updateBegin(
+        used: ByteArray?, seen: ByteArray?, ask: Boolean, problem: ByteArray?, problemWith: ByteArray?,
+    ): ByteArray?
+    @JvmStatic external fun updateWait(): ByteArray?
 }

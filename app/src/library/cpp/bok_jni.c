@@ -168,6 +168,30 @@ NATIVE(jbyteArray, inviteOpen)(JNIEnv *env, jclass class, jbyteArray invitation,
     return answer;
 }
 
+NATIVE(jbyteArray, updateBegin)(JNIEnv *env, jclass class, jbyteArray used, jbyteArray seen, jboolean ask,
+    jbyteArray problem, jbyteArray problem_with)
+{
+    (void)class;
+    char *u = NULL, *s = NULL, *p = NULL, *w = NULL;
+    jbyteArray answer;
+    if (!copy(env, used, &u) || !copy(env, seen, &s) || !copy(env, problem, &p) || !copy(env, problem_with, &w))
+        answer = bytes(env, "update: zero byte or not enough memory");
+    else
+        answer = result(env, bok_update_begin(u, s, ask == JNI_TRUE, p, w));
+    free(u);
+    free(s);
+    free(p);
+    free(w);
+    return answer;
+}
+
+/* Blocks. The text can contain private keys. */
+NATIVE(jbyteArray, updateWait)(JNIEnv *env, jclass class)
+{
+    (void)class;
+    return result(env, bok_update_wait());
+}
+
 NATIVE(jbyteArray, await)(JNIEnv *env, jclass class)
 {
     (void)class;

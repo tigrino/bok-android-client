@@ -48,6 +48,18 @@ interface BokCore {
      */
     fun inviteOpen(invitation: String, scanned: Boolean, password: String?, knownCa: String?): String
 
+    /**
+     * Tells the node that runs which settings it uses, and lets it ask for updates of the network if [ask] is true. [used], [seen] and
+     * [problemWith] are times as in a reply. [problem] says why the update of [problemWith] is not in use.
+     */
+    fun updateBegin(used: String?, seen: String?, ask: Boolean, problem: String?, problemWith: String?): String?
+
+    /**
+     * Blocks until the next event and returns it, or null when the node has ended or none runs. See [UpdateEvent]. It can contain
+     * private keys.
+     */
+    fun updateWait(): String?
+
     companion object {
         const val INTERFACE = 1
 
@@ -56,6 +68,9 @@ interface BokCore {
 
         /** The version of the functions for names. */
         const val NAMES = 1
+
+        /** The version of the functions for updates of a network. */
+        const val UPDATE = 1
 
         /** The version of the formats of requests and replies. */
         const val ENROLL = 1
@@ -73,6 +88,13 @@ fun BokCore.namesError(): String? {
     interfaceError()?.let { return it }
     val found = namesOf(version())
     return if (found == BokCore.NAMES) null else "The library has the version $found for names instead of ${BokCore.NAMES}"
+}
+
+/** An error if the library does not have the functions for updates that this app was written for. */
+fun BokCore.updateError(): String? {
+    namesError()?.let { return it }
+    val found = updateOf(version())
+    return if (found == BokCore.UPDATE) null else "The library has the version $found for updates instead of ${BokCore.UPDATE}"
 }
 
 /** An error if the library cannot create requests and open replies in the form that this app was written for. */

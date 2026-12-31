@@ -16,11 +16,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.Fetch
 import net.tigr.bok.core.suggestedName
 import net.tigr.bok.core.ReplyResult
 import net.tigr.bok.core.RequestResult
 import net.tigr.bok.core.sameCheck
 import net.tigr.bok.data.Loaded
+import net.tigr.bok.data.Network
 import net.tigr.bok.data.NetworkStore
 import net.tigr.bok.data.Request
 import net.tigr.bok.data.RequestStore
@@ -95,6 +97,9 @@ class Joining(
 
     private var task: Job? = null
 
+    /** The network whose settings the reply replaces, as it was when the reply was opened. */
+    private var replaced: Network? = null
+
     /** Leaving the page ends the work, except that storing something is always completed. */
     private fun work(action: suspend CoroutineScope.() -> Unit) {
         if (busy) return
@@ -141,6 +146,7 @@ class Joining(
         laterTime = null
         checked = null
         networkName = ""
+        replaced = null
     }
 
     /** Suggests a name. For a renewal it is that in the certificate, because rules of the network can depend on it. */
@@ -266,6 +272,7 @@ class Joining(
                 // Without it, the library would accept a reply from any network.
                 ca = network.ca ?: return@work fail(R.string.renewal_without_ca)
                 storedTime = network.created
+                replaced = network
             }
             val knownCa = ca
             when (val result = model.isolated { ReplyResult.parse(it.enrollOpen(asked.state, text, knownCa)) }) {
@@ -331,9 +338,18 @@ class Joining(
                 request = null
                 ready = Ready(asked.id, name, asked.renewal)
             } else {
+                // The reply has to be compared with what is stored now.
+                if (failure == R.string.settings_changed) backToReply()
                 fail(failure)
             }
         }
+    }
+
+    private fun backToReply() {
+        opened = null
+        checked = null
+        laterTime = null
+        step = Step.REPLY
     }
 
     /** Returns a text if nothing was stored. */
@@ -348,8 +364,9 @@ class Joining(
         val network = result.network(
             asked.id, old?.name ?: newName, from.config, from.keys, from.pki,
             excludedApps = old?.excludedApps.orEmpty(), created = from.created, renewedBy = asked.check,
+            fetch = old?.fetch ?: Fetch.AUTOMATIC,
         ) ?: return R.string.error_internal_hint
-        networks.save(network)
+        if (!networks.replace(network, replaced)) return R.string.settings_changed
         requests.delete(asked.id)
         if (asked.renewal) BokVpnService.changed(app, asked.id)
         return null

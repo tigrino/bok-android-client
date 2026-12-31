@@ -90,11 +90,11 @@ answers no lookups (section 13). `bok_start`, which knows no names, is not used.
 `stop` returns when the node has stopped and ends a start in progress. The library works on a
 duplicate of `logFd`, which stays with the caller.
 
-`bok_reload` is not used: a stored network is never edited, new keys or certificates come as a new
-import or by section 9. The functions for creating keys are not needed, because a request creates them.
+`bok_reload` is not used: the user cannot edit a stored network. New keys, certificates and settings come as a new
+import, by section 9, or by an update (section 15), and the node is started again with them. The functions for creating keys are not needed, because a request creates them.
 
-`version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1, "names": 1}`. If the number of the interface or that of `names` is not 1, every check and every start is
-refused with a message that names the wrong version.
+`version` returns `{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1, "names": 1, "update": 1}`. If the number of the interface or that of `names` is not 1, every check and every start is
+refused, and every start also without `update` 1, with a message that names the wrong version.
 
 ```kotlin
 fun interfaceOf(version: String): Int?   // null if the text cannot be read
@@ -273,7 +273,8 @@ an unclear state. The log is the exception: it is not essential, so its errors a
 
 | File | Written by |
 |---|---|
-| networks, `activeId` | main process |
+| networks | main process, and `:vpn` for updates (section 15.2) |
+| `activeId` | main process |
 | `wish`, last error | `:vpn`, and the main process only after `:vpn` has gone or when the user dismisses the error |
 | log | `:vpn`. The main process only empties it |
 | lists of names (section 13.4) | `:vpn`. The main process only removes them |
@@ -794,8 +795,8 @@ contain addresses, among them those of lighthouses, so the app warns before shar
 
 | Kind | Covers |
 |---|---|
-| Unit tests on the computer | Functions and classes of sections 3, 5.2, 6 (`restartDelay`), 7, 9.1, 13.7 and 14, and the JSON of sections 4 and 9.2 |
-| Tests on a device or emulator | Sections 4, 5, 6, 8, 9, 13 and 14 with a real Keystore and VPN service |
+| Unit tests on the computer | Functions and classes of sections 3, 5.2, 6 (`restartDelay`), 7, 9.1, 13.7, 14, 15.1, 15.3 and 15.4, and the JSON of sections 4 and 9.2 |
+| Tests on a device or emulator | Sections 4, 5, 6, 8, 9, 13, 14 and 15 with a real Keystore and VPN service |
 | With the library on a device or emulator | Section 3: every function through JNI, repeated starts, descriptors, the library in the isolated process |
 | With a Bok node, *planned* | Traffic, change of the network, sleep, battery, ARM devices, the added default route of section 5.2 |
 
@@ -814,7 +815,7 @@ Gaps:
 - Before the first unlock after a restart, there is no VPN, because the keys are not available.
 - Android has no split DNS for VPN apps. If the node answers no lookups (section 13.1) but the configuration has DNS servers, all names of
   the apps inside the VPN go to them, whatever `matchDomains` says.
-- After a renewal the previous settings are gone. If the new ones do not work, another request is needed.
+- After a renewal by a reply or an invitation the previous settings are gone. If the new ones do not work, another request is needed. Updates keep them for a while (section 15.4).
 - Without DNS servers in the configuration, names that do not belong to the network are looked up in the network below, also with a full
   tunnel.
 
@@ -1101,3 +1102,262 @@ An entry of `hosts` describes exactly one certificate, and its groups are those 
 - Different groups can look alike because of similar letters. Only the CA of the network decides about them, so nobody tries to detect this. Spaces at the beginning or end and characters without a visible form are
   replaced by the library with U+FFFD, and `cut` is true.
 - Everybody in the network can see the groups of all devices in the list. This was already so before the app showed them.
+
+## 15. Updates of a network (since 1.3.0)
+
+The administrator can put new settings, a new certificate and new network keys for a device on the lighthouses. The node fetches them through the VPN, the library
+checks them, and the app stores and uses them. The formats, the checks and the reasons are in the design of Bok, section 17. This section describes the part of the
+app. An *update* here is always one for a network, never one of the app.
+
+**The rule of the owner:** the administrator decides, and the app does not warn about it. It asks only if something changes that the user has confirmed (section 15.3).
+
+### 15.1 Library
+
+```kotlin
+// BokCore
+/** Tells the node that runs which settings it uses. Returns an error or null. */
+fun updateBegin(used: String?, seen: String?, ask: Boolean, problem: String?, problemWith: String?): String?
+/** Blocks until the next event and returns it, or null when the node has ended or none runs. The text contains private keys. */
+fun updateWait(): String?
+const val UPDATE = 1
+// core
+fun updateOf(version: String): Int?
+fun BokCore.updateError(): String?
+sealed interface UpdateEvent {
+    data object Reached : UpdateEvent
+    class Update(val created: String, val changed: Set<Part>, val config: String, val keys: String, val pki: String) : UpdateEvent
+    data object Unknown : UpdateEvent
+    companion object { fun parse(text: String): UpdateEvent }
+}
+enum class Part { LIGHTHOUSES, CA }
+```
+
+- A library whose version has not `"update": 1` is refused at every start, like one without names.
+- `parse`: `{"event": "reached"}` is `Reached`. `{"event": "update", ...}` needs the texts `created`, `config` and `keys`, and the object `pki`, which becomes JSON text
+  as in section 4. `created` has to be a time as in a reply (section 9.1). `changed` is a list that can contain `lighthouses` and `ca`; other entries are ignored, and a missing list is empty.
+  Everything else is `Unknown` and is ignored, because later versions can have further events. Nothing of the text is ever logged or quoted. `toString` of `Update` contains only the time.
+- `CheckResult.Valid` gets `updates: Boolean?`, from the field `updates` of `bok_check`: whether the settings let the node fetch updates. Null if it is missing or no truth
+  value. It never leads to `Invalid`.
+
+### 15.2 Storage
+
+`Network` gets these fields. All of them can be missing in a stored network, which is then one without them.
+
+```kotlin
+// core
+enum class Fetch { AUTOMATIC, ASK, OFF }                                   // the choice of the user
+enum class Obstacle { ASKING, DECLINED, UNREACHED, STORAGE, ACTIVATION }   // why an update is not in use, in lower case the words of the library
+data class Report(val why: Obstacle, val created: String)                  // created: the time of this update
+// data, additional fields of Network
+val fetch: Fetch = Fetch.AUTOMATIC, val seen: String? = null, val report: Report? = null,
+val changedAt: Map<Part, Long> = emptyMap(), val other: Network? = null, val change: Change? = null
+```
+
+| Field | JSON | Meaning |
+|---|---|---|
+| `fetch` | `updates`: `"automatic"`, `"ask"`, `"off"` | the choice of the user |
+| `seen` | `seen`: text | greatest time that needs no further attention. Null: the same as `created` |
+| `report` | `report`: `{"why": "unreached", "created": "..."}` | what the library is told as `problem` and `problem_with` |
+| `changedAt` | `changed`: `{"lighthouses": 1798750000000, "ca": ...}` | when an update last changed them, on the clock of the device, in milliseconds since 1970 |
+| `other` | `other`: an object like that of a network | the other version during a change. Its own `other` and `change` are always null |
+| `change` | `change`: an object with `running` (`"new"`, `"old"`), `step`, `waited`, `failures`, `resting_since` (number or null), `parts` (list of `"lighthouses"`, `"ca"`) | the state of a change (section 15.4) |
+
+- **A value that cannot be read never makes a network unreadable:** an unknown `updates` counts as automatic, a report, `seen` or an entry of `changed` that makes no sense as missing. If one of `other` and `change` is missing or cannot be read, or if the
+  numbers in `change` are impossible, both count as missing. The outer version stays in use.
+- **The outer object is the version in use:** configuration, keys, `pki`, expiry, what the user has confirmed, `created`, name and addresses in the certificate. So everything else in the app always sees the version that runs or is to run. `created` is the
+  time `used` of the library.
+- **What belongs to the network and not to a version** is always taken from the outer object: id, name, `excludedApps`, `renewedBy`, `fetch`, `seen`, `report`, `changedAt`. When the versions change places, these stay where they are.
+- **Both versions and the state are in one file.** It is replaced as a whole, so a loss of power leaves the state before or after a step, never one in between.
+- **The agreement about names** (section 13.2) is stored for each version, because it contains the zone and the fixed names. Whether the user has agreed at all belongs to the network: an update gets its own agreement if the present version has one, and none otherwise.
+  If the user agrees during a change, this counts for the version in use only. When the other one starts without an agreement, it gets its own if zone, search domains and match domains are the same as in the version before. Otherwise its names stay off until the
+  user agrees.
+- **Reply, invitation and import** store a network without `other`, `change`, `report` and `changedAt`. `seen` is null, also if it was greater before. `fetch` stays as the user chose it, and is `AUTOMATIC` for a new network.
+- `Summary` gets `created`, `fetch`, `report` and `changedAt`.
+
+```kotlin
+// Network
+fun sameVersion(other: Network): Boolean      // created, config, keys and pki are equal
+fun take(update: Network, parts: Set<Part>): Network
+fun after(step: Step, now: Long): Network
+```
+
+- `take`: the version in `update` becomes the one in use, the present one becomes `other`, and a former `other` is gone. `change` is `Change(parts = parts)`, `seen` is `created` of the update. Everything that belongs to the network stays as it is. It is only called without a change
+  or while OLD runs.
+- `after`, by the action of the step (section 15.4): `NONE` and `CONFIRM` store `step.change`. `SWITCH` lets the versions change places and stores `step.change`. `FINISH` and `GIVE_UP` remove `other` and `change`; `FINISH` also removes `report`, and `changedAt` gets `now` for each of the
+  former `parts`. If `step.obstacle` is not null, `report` gets it with `created` of NEW.
+
+**Two processes write.** Section 4 allowed only the main process. Now `:vpn` writes networks as well, but only for updates.
+
+- One function runs a block with a lock that holds in both processes. It takes the lock within the process first, and then one on the file `lock` in the directory of all files, which Android releases when a process ends. Calls inside each other are counted, and only the outermost one opens,
+  locks and closes the file, because closing it anywhere releases the lock of the whole process.
+- Everything that writes, deletes or first reads and then writes a network or a request uses it, and so does the removal of unfinished files. Reading alone does not.
+- `:vpn` never creates the key and never stores a network whose file is gone. It reads the network again within the lock. If that is no longer the version with which its node was started (`sameVersion`), and not because of a step of its own, the step is dropped.
+- **The main process** has shown something to the user that can be out of date. An agreement about names, a reply and an invitation are stored only if the stored network is still the version that the page has compared or examined, checked within the lock. Otherwise nothing is
+  stored, and the page reads it again.
+
+### 15.3 What needs a question
+
+`:vpn` calls `check` for the settings of the update and for the version in use. A question is needed if the results differ in one of these:
+
+- whether all traffic goes through the VPN, or the routes as `tunRoutes` returns them
+- DNS servers, search domains or match domains of `dns`
+- the zone, or the search domains of the names
+
+The order never counts. Everything else is taken over without a question and without a notice, also groups, fixed names, firewall, expiry and block lists.
+
+```kotlin
+data class Both<T>(val present: T, val next: T)
+/** What the user has to decide about. Null: no difference. */
+data class Differences(val allTraffic: Both<Boolean>? = null, val routes: Both<List<String>>? = null, val dns: Both<Dns?>? = null,
+    val zone: Both<String?>? = null, val searchDomains: Both<List<String>>? = null) {
+    val none: Boolean
+}
+fun differences(present: CheckResult.Valid, next: CheckResult.Valid): Differences
+```
+
+`zone` is null in a pair, and `searchDomains` empty, if `names` is null in the result. `routes` are the texts of `tunRoutes`.
+
+| Choice | An update without differences | An update with differences |
+|---|---|---|
+| `AUTOMATIC` | is taken over at once | question |
+| `ASK` | question | question |
+| `OFF` | waits without a question | waits without a question |
+
+- **An update waits in the memory of `:vpn`** until the node ends, because the library delivers it only once in each run. After the next start it is delivered again. A newer one replaces it. If the user changes the choice, the table is applied again to an update that waits. It is never stored before it is taken over.
+- **A question** is a notification "New settings are waiting for your decision", without the name of the network, and a card on the home screen and on the page of the network. It leads to a page with the time of the update, the differences as "until now" and "new", the
+  statements and check boxes of sections 8.1 and 13.2 for what is new, and *Use* and *Decline*. Without differences the page says that routes, name servers and the ending of the names stay the same, and that other settings can have changed.
+- **Once for each update.** While a question is open, `report` is `ASKING` with its time, and this is stored. If that is not what was stored before, the notification comes with a sound. Otherwise, after a new start, it only appears again without one. It is removed when the question is gone.
+- **An answer names both versions,** the update and the one in use with which it was compared, by their times. If one of them is not the present one any more, the answer has no effect, and the page shows the present question or closes. The screens never get keys, only times and differences.
+- *Decline* stores `seen` with the time of the update, and `DECLINED`.
+- If `check` refuses the update, or its MTU is too small for the app (section 5.2), it is not taken over: `seen` and `ACTIVATION` are stored, and nothing else changes.
+
+### 15.4 Change of the version
+
+The rules are those of section 17.10 of the design of Bok. The app keeps them in a class without Android, so that they can be tested without a device. NEW is the version of the update, OLD the one before it.
+
+```kotlin
+// core
+enum class Version { NEW, OLD }
+data class Change(
+    val running: Version = Version.NEW,
+    val step: Int = 0,               // 0 to 4: the waiting time is 5, 10, 20, 40 or 60 minutes
+    val waited: Long = 0,            // milliseconds that count
+    val failures: Int = 0,           // how often OLD was reached after NEW had failed, 0 to 2
+    val restingSince: Long? = null,  // on the clock of the device, in milliseconds since 1970. Only for OLD
+    val parts: Set<Part> = emptySet(),
+) {
+    fun waiting(ms: Long): Step              // so much more time awake with a network, and no lighthouse has answered in this run
+    fun reached(now: Long): Step             // the first answer of this run
+    fun confirmed(): Step                    // two minutes awake after reached without a crash. Only for NEW
+    fun crash(): Step                        // a crash, an error of startNames, or a node that ended without an order
+    fun networkChanged(): Step
+    fun rested(now: Long): Step              // called regularly while OLD rests
+    fun refused(): Step                      // the app refuses the version that should run, but not the other one
+    fun otherRefused(step: Step, wrongClock: Long? = null): Step   // instead of step, a SWITCH, if the app refuses the version it leads to
+}
+data class Step(val change: Change?, val action: Action, val obstacle: Obstacle? = null)      // change: what is stored
+enum class Action { NONE, CONFIRM, SWITCH, FINISH, GIVE_UP }
+```
+
+*Resting* means that `restingSince` is not null. *Over* means that `waited` is at least the waiting time of `step`. A `SWITCH` always changes `running`, sets `waited` to 0 and `restingSince` to null, and keeps `failures` and `parts`. From NEW it has an obstacle, from OLD none.
+
+| Call | Runs | Result |
+|---|---|---|
+| `waiting(ms)` | resting | `NONE`, nothing changes |
+| | otherwise | `waited` grows by `ms`. If it is over: `SWITCH`, `step` one higher but at most 4, `UNREACHED`. Otherwise `NONE` |
+| `reached(now)` | NEW | `CONFIRM`, nothing changes, also not `waited` |
+| | OLD, resting | `NONE`, nothing changes |
+| | OLD, not resting | `failures` grows by one. At 1: `SWITCH`, `step` 0. At 2: `NONE`, `restingSince` is `now`, `step` and `waited` 0. At 3: `GIVE_UP` |
+| `confirmed()` | NEW | `FINISH` |
+| | OLD | `NONE`, nothing changes |
+| `crash()` | resting | `NONE`, nothing changes |
+| | otherwise | `waited` grows by 40% of the waiting time. If it is over: `SWITCH`, `step` one higher but at most 4, `ACTIVATION`. Otherwise `NONE` |
+| `networkChanged()` | resting | `SWITCH`, `step` 0 |
+| | otherwise | `step` becomes 0, `waited` stays. If it is over now: as for `waiting`. Otherwise `NONE` |
+| `rested(now)` | resting | `SWITCH`, `step` 0, if 24 hours have passed since `restingSince`, or if `now` is before it. Otherwise `NONE` |
+| | otherwise | `NONE`, nothing changes |
+| `refused()` | NEW | `SWITCH`, `step` 0, `ACTIVATION` |
+| | OLD | `SWITCH`, `step` 0 |
+| `otherRefused(step)` | NEW, so OLD is refused | `NONE`, `running` stays NEW, `step` and `waited` 0 |
+| | OLD, so NEW is refused, `wrongClock` is null | `GIVE_UP`, `ACTIVATION` |
+| | the same, `wrongClock` is not null | `NONE`, `running` stays OLD, `failures` stays, `restingSince` is `wrongClock`, `step` and `waited` 0 |
+
+With `FINISH` and `GIVE_UP`, `change` is null. If `step` is no `SWITCH`, `otherRefused` returns it unchanged. `wrongClock` is the present time if `check` refuses the version with `cert_not_yet_valid`, because this can be the fault of the clock.
+
+- **`refused` for NEW** leads to OLD first, and NEW is given up at the next try, because `otherRefused` applies then. The library describes this as one step. The result is the same.
+- **Why `reached` changes nothing for NEW:** the count of the crashes must go on. If it began again with every contact, settings that crash some seconds after it would never lead back to OLD. So three crashes always do, and earlier waiting can make it fewer. The way back costs little
+  then, because OLD leads to NEW again at once.
+- **A step that ends NEW for good** (`GIVE_UP`) leaves `seen` at its time, so it is not fetched again.
+- A newer update that arrives while OLD runs during a change is treated like one without a change, compared with OLD (section 15.3), and `take` begins a new `Change`. The former NEW is gone. One that arrives while NEW runs waits until the change is finished.
+- If the user changes the choice to *ask* or *off*, a change goes on.
+
+### 15.5 In the service
+
+Everything here runs in the thread that starts and ends nodes, except the waiting for events.
+
+- **After `startNames` has succeeded,** the same thread calls `updateBegin` with `created`, `seen` (or `created`, if null) and `report`. `ask` is false only for `OFF`. A thread of its own then calls `updateWait` until it returns null, and hands the events over together with the node they belong to. Events of a node that is no
+  longer the present one are dropped. Before the next `startNames`, and after the previous node was stopped, the app waits for the end of this thread. Otherwise it could take the events of the next node.
+- **If `updateBegin` returns an error,** it is called once more with null for all texts. If that fails as well, no time is counted in this run, because `reached` could never arrive. The log gets a fixed text.
+- When the choice or the report changes, `updateBegin` is called again. The screens tell `:vpn` about a new choice, which then reads the network again.
+- **A look** happens every 30 seconds and before each change of the network is handled. The time since the last look counts if there was a default network, no lighthouse has answered in this run, and a change is going on. `SystemClock.uptimeMillis` leaves out the time asleep. Because each change of the network is a look,
+  there is always or never a network between two looks. The time is stored when it has grown by a minute, and when the node ends.
+- **A change of the network** is another `Network` object of Android than the last one that was known in this process. The first one after the start of the service is no change, and neither is the return of the same object. After `reached` in a run of NEW, neither `waiting` nor `networkChanged` is called.
+- **Two minutes after `CONFIRM`,** counted by the looks and without the time asleep, `confirmed` is called. If the node ends before, they begin again with the next `reached`.
+- **Every start** first stores the time that the present node has waited, and reads the network after that.
+- **A crash** is noticed by the next instance of the service: it finds a `Wish` of this start of the device, for the same network, written by another instance. Every intended end removes the wish. The exception is the start by `UpdateReceiver`, which is marked. A crash is counted once for each instance, after the
+  network was read and before the library is called for it, and stored at once. It does not matter who has started the VPN again.
+- **An error of `startNames`** during a change counts as a crash, unless the start was overtaken. **So does a node that ends without an order,** with or without a reason. In this case the app looks two seconds later
+  whether another VPN app has taken over, because the tun device can close before Android says so. Then nothing is counted, and the connection ends as in section 5.5. `VpnService.prepare` must not be used for that, because it would disconnect the other app. After it was
+  counted and stored, the VPN starts again after the time from `Wish.nextAttempt`. If that gives up, the connection ends with the error.
+- **`Wish` forgets its crashes,** by a new function `forgetCrashes()`, when an update is taken over and with every `SWITCH` that does not come from `crash` while OLD ran. Without that, a version would inherit the crashes of the other one, and the app would give up before the way back. Two versions that both crash
+  still reach the limit, and the VPN ends with a notification.
+- **Errors that have nothing to do with the settings** do not count and are handled as in section 5.5: the Keystore is not available, the storage is full, the tun device cannot be created, the library has the wrong version.
+- **Before every start and before every `SWITCH`** a version is examined: `check` accepts it, it is what the user has confirmed (section 5.1), and its MTU is large enough. If the version in use is refused at a start during a change, the other one is examined. If that one is accepted, `refused` applies. If both are refused, the
+  connection ends with the reason for the version in use. For `cert_expired` the text says that a new invitation is needed, for `cert_not_yet_valid` that the clock has to be checked. If the version after a `SWITCH` would be refused, `otherRefused` applies instead.
+- **After a step is stored** that needs a new start, the VPN starts again like after a renewal, without removing the last error and without telling the user if it fails. If this start fails while the previous node goes on, for example because the Keystore cannot be reached, it is repeated with each look until the version that runs
+  is the one that is stored.
+- **If storing fails** when an update is taken over, nothing changes, `STORAGE` is reported to the library but not stored, and it is tried again with each look. If it fails for another step, the node goes on as it is and the step is repeated with each look.
+- **The notification and the screens** show "Connecting" as for every start. Neither an update that is taken over nor a way back leads to a notification.
+- `Running` gets the number `settings`, which grows after each network that `:vpn` has stored, so that the screens read the networks again, and `question`, which grows when a question appears, changes or goes.
+- Every thread and every event handler catches everything. An exception of the parser can quote its text, and Android would write it to the log of the system.
+
+```kotlin
+IControl {
+    void updatesChanged(String id);                       // the choice of the user has changed
+    String question();                                    // JSON, null if none is open: id, created, present, differences
+    void answer(String id, String created, String present, boolean use);
+}
+```
+
+### 15.6 What the user sees
+
+| Place | Content |
+|---|---|
+| Result of a check: import, reply and invitation | if `updates` is true and the choice is `AUTOMATIC`: "This network gets new settings from its administrator by itself. You can change this later on its page." Otherwise nothing |
+| Page of a network | *New settings from the administrator*: the choice between "Use automatically", "Ask me first" and "Do not fetch". Only if `updates` of the settings in use is true. Below it the lines of the next table |
+| Home screen | the card for a question |
+
+| Case | Line, with the date in the form of the device |
+|---|---|
+| `created` is not null | "Settings from DATE" |
+| `report` is `UNREACHED` or `ACTIVATION`, and `created` of the version in use is null or earlier than the time in the report | "New settings from DATE did not work. The previous ones are in use" |
+| `changedAt` has `LIGHTHOUSES` | "The lighthouses were changed on DATE" |
+| `changedAt` has `CA` | "The authority of this network was changed on DATE" |
+
+- The lines are information. None of them has a notification, a mark or the color of a warning.
+- The words "update" and "automatic updates" are not used on the screens, because they would be understood as updates of the app.
+- Groups, expiry and everything else on the page of the network are those of the version in use.
+- The hint about a certificate that ends soon (section 7) stays. With updates it appears only if none has arrived for a long time.
+
+### 15.7 Limits and remaining risks
+
+- `:vpn` opens updates in the process of the node, not in an isolated one. The library looks at the signature of the CA first, so only somebody with the CA key can reach the parser.
+- During a change, the device keeps two sets of keys. The old one goes two minutes after the first contact with a lighthouse.
+- **Settings that reach no lighthouse cost at least five minutes awake without the VPN for each try,** and there are up to three tries before they are given up. With a full tunnel the device has no internet in this time. The administrator should give a new template to one device first.
+- Somebody who can block a network can delay an update, and by blocking only NEW three times have it given up. The administrator then has to make a new package.
+- A crash that comes later than two minutes after the first answer, and settings that reach a lighthouse but no other computer, are not noticed.
+- An open question is lost when the VPN ends, and comes back with the next start. While the VPN is off, nothing arrives.
+- If the clock of the device is behind, it can refuse a young certificate in both versions. The VPN is off then, also with always-on VPN, until the user switches it on after the clock is right.
+- If the storage stays full while NEW reaches nothing, the way back cannot be stored, and the device stays with NEW until there is space.
+- A process that ends between a stored step and the new start is counted for the version that did not run yet. Three of them are still needed.
+- With good settings the connection is unsteady for up to 7 seconds when the VPN starts again. Whether connections of other apps survive this was not measured.

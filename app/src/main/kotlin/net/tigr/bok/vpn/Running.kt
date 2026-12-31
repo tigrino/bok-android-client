@@ -16,6 +16,10 @@ data class Running(
     val excludedApps: Set<String> = emptySet(),
     /** Differs after a list of names was stored. */
     val lists: Int = 0,
+    /** Differs after an update has changed the stored network. */
+    val settings: Int = 0,
+    /** Differs after a question about an update has come or gone. */
+    val question: Int = 0,
 ) {
     fun toJson(): String = JSONObject()
         .put("id", id ?: JSONObject.NULL)
@@ -24,6 +28,8 @@ data class Running(
         .put("zone", zone ?: JSONObject.NULL)
         .put("excluded_apps", JSONArray(excludedApps.sorted()))
         .put("lists", lists)
+        .put("settings", settings)
+        .put("question", question)
         .toString()
 
     companion object {
@@ -36,6 +42,8 @@ data class Running(
                 zone = if (o.isNull("zone")) null else o.getString("zone"),
                 excludedApps = (0 until apps.length()).map(apps::getString).toSet(),
                 lists = o.getInt("lists"),
+                settings = o.getInt("settings"),
+                question = o.getInt("question"),
             )
         } catch (e: JSONException) {
             Running()

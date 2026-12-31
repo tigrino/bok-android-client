@@ -35,6 +35,11 @@ class Wish(private val context: Context) {
         file.delete()
     }
 
+    /** After the network got another version, whose crashes are its own. Does nothing without a wish. */
+    fun forgetCrashes() {
+        read()?.let { write(it.getString("id"), it.optString("owner"), it.optLong("command"), emptyList()) }
+    }
+
     /**
      * Call it after a crash. Returns how long to wait before the next attempt in milliseconds,
      * or null if nothing is to be restarted.

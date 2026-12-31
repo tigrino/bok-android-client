@@ -36,6 +36,8 @@ sealed interface CheckResult {
         val fingerprint: String? = null,
         /** Null if the library does not report them. */
         val groups: Groups? = null,
+        /** Whether the settings let the node fetch updates of the network. Null if the library does not report it. */
+        val updates: Boolean? = null,
     ) : CheckResult {
         /** The addresses of the device as texts, with their length. */
         val addresses get() = networks.map { "${it.address}/${it.length}" }
@@ -72,6 +74,7 @@ sealed interface CheckResult {
                     names = o.objectOrNull("names")?.let(::names),
                     fingerprint = certificate.textOrNull("fingerprint")?.let(::clean),
                     groups = groups(certificate),
+                    updates = o.opt("updates") as? Boolean,
                 )
             }
         } catch (e: JSONException) {
@@ -152,6 +155,9 @@ fun inviteOf(version: String): Int? = number(version, "invite")
 
 /** The version of the functions for names in the answer of [BokCore.version], or null. */
 fun namesOf(version: String): Int? = number(version, "names")
+
+/** The version of the functions for updates in the answer of [BokCore.version], or null. */
+fun updateOf(version: String): Int? = number(version, "update")
 
 private fun number(version: String, name: String): Int? = try {
     JSONObject(version).opt(name) as? Int

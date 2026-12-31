@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.Fetch
 import net.tigr.bok.core.Parts
 import net.tigr.bok.core.ReplyResult
 import net.tigr.bok.data.Loaded
@@ -35,7 +36,11 @@ class Inviting(
     enum class Step { SCAN, PASSWORD, RESULT }
 
     /** A stored network of the CA that has signed the invitation. */
-    class Known(val id: String, val name: String, val deviceName: String?, val addresses: List<String>?, val created: String?)
+    class Known(
+        val id: String, val name: String, val deviceName: String?, val addresses: List<String>?, val created: String?,
+        /** As it was when the invitation was compared with it. */
+        val stored: Network,
+    )
 
     /** What to do with the invitation: replace the settings of [network], or add a new one if it is null. */
     class Target(val network: Known?)
@@ -253,18 +258,30 @@ class Inviting(
     private suspend fun accept(result: ReplyResult.Opened, same: List<Network>) {
         opened = result
         step = Step.RESULT
-        known = same.map {
-            // Networks that were stored by an older version. An expired certificate cannot be read any more.
-            val read = if (it.deviceName != null && it.addresses != null) null else
-                model.examine(it.config, it.keys, it.pki).result as? CheckResult.Valid
-            Known(it.id, it.name, it.deviceName ?: read?.deviceName, it.addresses ?: read?.addresses, it.created)
-        }
+        known = same.map { known(it) }
         val sent = result.network.trim()
         takenName = sent.takeIf { inUse(it) }
         askName = sent.isEmpty() || takenName != null
         // The user has to find another name, and sees that this is another network.
         name = if (takenName == null) sent else ""
         check(result)
+    }
+
+    private suspend fun known(network: Network): Known {
+        // Networks that were stored by an older version. An expired certificate cannot be read any more.
+        val read = if (network.deviceName != null && network.addresses != null) null else
+            model.examine(network.config, network.keys, network.pki).result as? CheckResult.Valid
+        return Known(
+            network.id, network.name, network.deviceName ?: read?.deviceName, network.addresses ?: read?.addresses, network.created, network,
+        )
+    }
+
+    /** An update has changed a network while the page was open. The user has to see the present one before it is replaced. */
+    private suspend fun readAgain(id: String) {
+        val network = withContext(Dispatchers.IO) { (networks.load(id) as? Loaded.Found)?.network }
+        val fresh = network?.let { known(it) }
+        known = known.mapNotNull { if (it.id == id) fresh else it }
+        choose(if (fresh != null || known.isEmpty()) Target(fresh) else null)
     }
 
     private suspend fun check(result: ReplyResult.Opened) {
@@ -334,7 +351,7 @@ class Inviting(
         work {
             val id = into.network?.id ?: NetworkStore.newId()
             val failure = withContext(NonCancellable) {
-                model.attempt { put(id, into.network != null, newName, from, result) }.also { if (it == null) model.reload().join() }
+                model.attempt { put(id, into.network?.stored, newName, from, result) }.also { if (it == null) model.reload().join() }
             }
             saving = false
             ensureActive()
@@ -342,23 +359,24 @@ class Inviting(
                 forget()
                 done = Done(id, into.network?.name ?: newName, into.network == null)
             } else {
+                if (failure == R.string.settings_changed) readAgain(id)
                 error = app.getString(failure)
             }
         }
     }
 
-    /** Returns a text if nothing was stored. */
-    private fun put(id: String, exists: Boolean, newName: String, from: ReplyResult.Opened, result: Checked): Int? {
-        val old = if (!exists) null else when (val loaded = networks.load(id)) {
+    /** Returns a text if nothing was stored. [compared] is the network that is replaced, null for a new one. */
+    private fun put(id: String, compared: Network?, newName: String, from: ReplyResult.Opened, result: Checked): Int? {
+        val old = if (compared == null) null else when (val loaded = networks.load(id)) {
             is Loaded.Found -> loaded.network
             Loaded.Unavailable -> return R.string.error_unavailable
             Loaded.Missing, Loaded.Lost -> return R.string.error_missing
         }
         val network = result.network(
             id, old?.name ?: newName, from.config, from.keys, from.pki,
-            excludedApps = old?.excludedApps.orEmpty(), created = from.created,
+            excludedApps = old?.excludedApps.orEmpty(), created = from.created, fetch = old?.fetch ?: Fetch.AUTOMATIC,
         ) ?: return R.string.error_internal_hint
-        networks.save(network)
+        if (!networks.replace(network, compared)) return R.string.settings_changed
         if (old != null) BokVpnService.changed(app, id)
         return null
     }

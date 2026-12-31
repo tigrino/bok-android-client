@@ -58,11 +58,7 @@ sealed interface ReplyResult {
                 created = o.filled("created").also(::requireTime),
                 config = o.filled("config"),
                 keys = o.filled("keys"),
-                pki = o.getJSONObject("pki").also { pki ->
-                    for (name in listOf("ca", "cert", "key")) {
-                        if (pki.text(name).isBlank()) throw JSONException("$name is blank")
-                    }
-                }.toString(),
+                pki = completePki(o),
             )
         }
     }
@@ -89,8 +85,15 @@ private fun <T> read(
 private const val MAX_ANSWER = 512 shl 10
 private const val UNEXPECTED = "unexpected answer of the library"
 
-private fun JSONObject.filled(name: String): String =
+internal fun JSONObject.filled(name: String): String =
     text(name).ifEmpty { throw JSONException("$name is empty") }
+
+/** The field "pki" as text. All three PEM texts have to be there. */
+internal fun completePki(o: JSONObject): String = o.getJSONObject("pki").also { pki ->
+    for (name in listOf("ca", "cert", "key")) {
+        if (pki.text(name).isBlank()) throw JSONException("$name is blank")
+    }
+}.toString()
 
 /** Compares a code that the user has typed. It tolerates everything that cannot be a mistake in the code. */
 fun sameCheck(typed: String, expected: String): Boolean {

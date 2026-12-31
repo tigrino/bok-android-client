@@ -24,11 +24,12 @@ sealed interface Loaded {
 }
 
 /**
- * Keeps the networks encrypted. The VPN service runs in another process and reads these files.
- * Only the main process writes them.
+ * Keeps the networks encrypted. The VPN service runs in another process, reads these files, and writes them for updates of a network
+ * with [step].
  */
-class NetworkStore(context: Context) {
+class NetworkStore(private val context: Context) {
     private val files = SecretFiles(context, SecretFiles.NETWORKS, "")
+    private val updates = SecretFiles(context, SecretFiles.NETWORKS, "", mayCreateKey = false)
     private val requests = SecretFiles(context, SecretFiles.REQUESTS, RequestStore.PURPOSE)
     private val activeFile = File(context.noBackupFilesDir, "active")
 
@@ -59,24 +60,47 @@ class NetworkStore(context: Context) {
         Content.Unavailable -> Loaded.Unavailable
     }
 
-    fun save(network: Network): Unit = synchronized(SecretFiles.LOCK) {
+    fun save(network: Network): Unit = SecretFiles.locked(context) {
         files.write(network.id, network.toJson())
     }
 
     /** Changes a stored network. Does nothing if it is gone or cannot be read. */
-    fun change(id: String, edit: (Network) -> Network): Unit = synchronized(SecretFiles.LOCK) {
+    fun change(id: String, edit: (Network) -> Network): Unit = SecretFiles.locked(context) {
         (load(id) as? Loaded.Found)?.let { save(edit(it.network)) }
     }
 
+    /**
+     * Stores something that the user has decided about [seen]. Returns false and stores nothing if another version of the network is stored
+     * meanwhile, because of an update. Null: the network could not be read when it was shown.
+     */
+    fun replace(network: Network, seen: Network?): Boolean = SecretFiles.locked(context) {
+        val present = (load(network.id) as? Loaded.Found)?.network
+        val same = if (present == null || seen == null) present == null && seen == null else present.sameVersion(seen)
+        if (same) save(network)
+        same
+    }
+
+    /**
+     * Changes a network if it is still stored in the version [version]. Returns what is stored then, or null if nothing was changed. For the
+     * process of the VPN, which never creates the key and never brings a deleted network back. Throws an [IOException] if the network
+     * cannot be read now, but perhaps later.
+     */
+    fun step(version: Network, edit: (Network) -> Network): Network? = SecretFiles.locked(context) {
+        val loaded = load(version.id)
+        if (loaded == Loaded.Unavailable) throw IOException("cannot be read now")
+        val present = (loaded as? Loaded.Found)?.network?.takeIf(version::sameVersion) ?: return@locked null
+        edit(present).also { updates.write(it.id, it.toJson()) }
+    }
+
     /** Both networks and requests, because no new key can be created while one of them is left. */
-    fun deleteLost(): Unit = synchronized(SecretFiles.LOCK) {
+    fun deleteLost(): Unit = SecretFiles.locked(context) {
         files.ids().filter { load(it) == Loaded.Lost }.forEach(::delete)
         requests.ids().filter { id -> requests.read(id) { Request.fromJson(id, it) } == Content.Lost }
             .forEach(requests::delete)
     }
 
     /** Its request goes first. After a crash in between, it could otherwise appear as an open one again. */
-    fun delete(id: String): Unit = synchronized(SecretFiles.LOCK) {
+    fun delete(id: String): Unit = SecretFiles.locked(context) {
         requests.delete(id)
         if (activeId == id) activeId = null
         files.delete(id)

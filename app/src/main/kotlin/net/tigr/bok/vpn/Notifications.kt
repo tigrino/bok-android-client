@@ -48,6 +48,14 @@ class Notifications(private val context: Context) {
 
     fun clearEnded() = manager.cancel(ENDED)
 
+    /** An update of a network needs a decision. The name of the network is not mentioned. Without [aloud], it only appears in the list. */
+    fun question(aloud: Boolean) = manager.notify(
+        QUESTION,
+        plain(if (aloud) PROBLEMS else CONNECTION).setContentText(context.getString(R.string.question)).setContentIntent(openApp(context)).setAutoCancel(true).build(),
+    )
+
+    fun noQuestion() = manager.cancel(QUESTION)
+
     // The lock screen gets a version without the name of the network and the reason.
     private fun builder(channel: String, text: String, @StringRes public: Int) = plain(channel)
         .setContentText(text)
@@ -62,6 +70,7 @@ class Notifications(private val context: Context) {
     companion object {
         const val FOREGROUND = 1
         private const val ENDED = 2
+        private const val QUESTION = 3
         private const val CONNECTION = "connection"
         private const val PROBLEMS = "problems"
 

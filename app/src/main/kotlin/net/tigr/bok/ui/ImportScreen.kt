@@ -53,6 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.Fetch
 import net.tigr.bok.title
 
 @Composable
@@ -107,10 +108,11 @@ fun ImportScreen(model: MainViewModel, home: () -> Unit, back: () -> Unit) {
 
 /**
  * Everything that a configuration takes over, or why it is refused. With [confirm], the user has to confirm
- * the most important statements one by one. A zone that can contain public websites is always one of them.
+ * the most important statements one by one. A zone that can contain public websites is always one of them. [fetch] is the choice of the
+ * user that applies to the network.
  */
 @Composable
-fun CheckedResult(checked: Checked, confirm: Boolean = true) {
+fun CheckedResult(checked: Checked, confirm: Boolean = true, fetch: Fetch = Fetch.AUTOMATIC) {
     val result = when (val r = checked.result) {
         is CheckResult.Invalid -> {
             Text(
@@ -138,6 +140,7 @@ fun CheckedResult(checked: Checked, confirm: Boolean = true) {
     }
     NamesStatements(checked, result, confirm)
     DnsWarning(allTraffic && takeover.dnsServers.isEmpty(), takeover.dnsOutside)
+    if (result.updates == true && fetch == Fetch.AUTOMATIC) Text(stringResource(R.string.fetches))
 }
 
 @Composable

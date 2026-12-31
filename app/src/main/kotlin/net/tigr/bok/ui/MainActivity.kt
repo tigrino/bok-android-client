@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.watch() } }
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) darkColors else lightColors) {
-                // home, import, log, join (the choice), invite, ask (a new request), network:ID, apps:ID, renew:ID or request:ID
+                // home, import, log, join (the choice), invite, ask (a new request), network:ID, apps:ID, question:ID, renew:ID or request:ID
                 var place by rememberSaveable { mutableStateOf("home") }
                 val joining = model.joining
                 val id = place.substringAfter(':', "")
@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
                     place == "invite" && model.inviting.saving -> Unit
                     place == "invite" && model.inviting.step != Inviting.Step.SCAN -> model.inviting.discard()
                     place in setOf("invite", "ask", "import") -> go("join")
-                    place.startsWith("apps:") || place.startsWith("renew:") -> go("network:" + place.substringAfter(':'))
+                    place.startsWith("apps:") || place.startsWith("renew:") || place.startsWith("question:") -> go("network:" + place.substringAfter(':'))
                     else -> go("home")
                 }
                 fun home() = go("home")
@@ -109,9 +109,13 @@ class MainActivity : ComponentActivity() {
                     place.startsWith("request:") && (requested(id) || joining.step != null || joining.ready != null) ->
                         OpenRequestScreen(model, id, ::connect, ::home, ::back)
                     place.startsWith("network:") && network != null ->
-                        NetworkScreen(model, network, ::connect, { renew(network.id) }, { go("apps:" + network.id) }, ::back)
+                        NetworkScreen(model, network, ::connect, { renew(network.id) }, { go("apps:" + network.id) },
+                            { go("question:" + network.id) }, ::back)
                     place.startsWith("apps:") && network != null ->
                         AppsScreen(network, { app, excluded -> model.excludeApp(network.id, app, excluded) }, ::back)
+                    place.startsWith("question:") && network != null && model.question?.id == id -> model.question?.let { question ->
+                        QuestionScreen(network, question, { use -> model.answer(question, use); go("network:$id") }, ::back)
+                    }
                     else -> {
                         // What the page belonged to is gone. Otherwise the first "back" would seem to do nothing.
                         if (model.listing != null) LaunchedEffect(place) { place = "home" }
