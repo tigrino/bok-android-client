@@ -7,8 +7,8 @@ one. Bok is [Nebula](https://github.com/slackhq/nebula) with a disguise: the pac
 nodes exchange look like random data, so that filters which search for known VPN protocols
 find nothing to recognise.
 
-> **Status:** version 1.1.0 adds the names of devices. It is tested thoroughly in an emulator with Android 8 to 16, and briefly on
-> two tablets with Android 15 and 16. How it does over weeks, on phones and with mobile data is not known yet, so keep
+> **Status:** version 1.2.0 shows the groups of devices. It is tested thoroughly in an emulator with Android 8 to 16. Version 1.1.0 was
+> also tested briefly on two tablets with Android 15 and 16. How it does over weeks, on phones and with mobile data is not known yet, so keep
 > another way to your computers at first.
 
 ## What it does
@@ -19,6 +19,8 @@ find nothing to recognise.
 - Work with Android's always-on VPN, and leave selected apps out of the VPN.
 - Reach the devices of the network by name, such as `nas.bok`, if its lighthouses run Bok 1.1.0 or newer. All other
   names are looked up as without the VPN.
+- Show the groups of this device and of the others. Groups are part of a certificate, and a computer can use them to decide whom it lets in.
+  It needs lighthouses with Bok 1.1.0 or newer for the groups of the others.
 - Show which devices are connected, directly or through a relay, and name the likely cause
   if a connection fails.
 

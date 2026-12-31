@@ -1,0 +1,7 @@
+Groups, together with Bok 1.2.0.
+
+- See which groups your device is in, before you join a network and on its page. Computers can use groups to decide whom they let in
+- A device without groups is told that some computers may not answer it
+- The groups of the other devices are in the list of devices
+
+Lighthouses and other nodes can stay on Bok 1.1.0.

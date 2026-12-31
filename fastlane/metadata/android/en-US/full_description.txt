@@ -10,6 +10,7 @@ What the app does:
 - Keeps several networks, with one active at a time
 - Works with Android's always-on VPN, and leaves selected apps out of the VPN
 - Reaches the devices of the network by name, such as nas.bok, and looks up all other names as without the VPN. The lighthouses need Bok 1.1.0 or newer
+- Shows the groups of your device and of the others, which computers can use to decide whom they let in
 - Lists all devices of the network, and opens their pages in the browser
 - Shows which devices are connected, directly or through a relay, and names the likely cause if a connection fails
 - Stores networks and keys encrypted with a key of Android's keystore
