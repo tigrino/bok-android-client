@@ -13,6 +13,8 @@ import net.tigr.bok.core.interfaceError
 import net.tigr.bok.core.interfaceOf
 import net.tigr.bok.core.inviteError
 import net.tigr.bok.core.inviteOf
+import net.tigr.bok.core.namesError
+import net.tigr.bok.core.namesOf
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -25,8 +27,8 @@ import org.junit.runner.RunWith
 
 /*
  * Tests of the real library through JNI: LibraryTest (version and check), LibraryNodeTest (a node),
- * LibraryIsolatedTest (in the isolated process), LibraryInviteTest (invitations). They need files with keys that are made for the
- * tests and never committed. In the directory of the project:
+ * LibraryIsolatedTest (in the isolated process), LibraryInviteTest (invitations), LibraryNamesTest and LibraryNamesIsolatedTest
+ * (names of hosts). They need files with keys that are made for the tests and never committed. In the directory of the project:
  *
  *     make -C bok build
  *     test/device/make-network
@@ -71,6 +73,9 @@ class LibraryTest {
         assertEquals(1, o.getInt("invite"))
         assertEquals(1, inviteOf(version))
         assertNull(library.inviteError())
+        assertEquals(1, o.getInt("names"))
+        assertEquals(1, namesOf(version))
+        assertNull(library.namesError())
         assertTrue(version, o.getString("bok").isNotBlank())
         assertTrue(version, Regex("""\d+\.\d+\.\d+.*""").matches(o.getString("nebula")))
     }

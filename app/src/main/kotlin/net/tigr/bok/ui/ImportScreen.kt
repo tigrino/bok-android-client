@@ -132,8 +132,6 @@ fun CheckedResult(checked: Checked, confirm: Boolean = true) {
     }
     NamesStatements(checked, result, confirm)
     DnsWarning(allTraffic && takeover.dnsServers.isEmpty(), takeover.dnsOutside)
-    val domains = result.dns?.searchDomains.orEmpty()
-    if (domains.isNotEmpty()) Text(stringResource(R.string.search_domains, domains.joinToString()))
 }
 
 @Composable

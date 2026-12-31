@@ -82,7 +82,8 @@ sealed interface CheckResult {
             // More than one zone would be more than the user is asked about.
             zone = o.getJSONArray("zones").limit(1).texts().singleOrNull()?.let(::dnsName) ?: throw JSONException("no zone"),
             servers = o.listOrNull("servers").limit(MAX_DNS).texts().map(::address),
-            searchDomains = o.listOrNull("search_domains").limit(MAX_DNS).texts().map(::clean),
+            // The zone, and then those of the configuration.
+            searchDomains = o.listOrNull("search_domains").limit(1 + MAX_DNS).texts().map(::clean),
             hosts = o.listOrNull("hosts").limit(MAX_FIXED).objects().map {
                 FixedName(
                     it.getJSONArray("names").limit(1).texts().singleOrNull()?.let(::dnsName) ?: throw JSONException("no name"),
@@ -174,14 +175,23 @@ internal fun requireTime(text: String) {
 
 /** An address of a server in canonical form. */
 private fun address(text: String): String =
-    (Prefix.parse("$text/128") ?: Prefix.parse("$text/32"))?.address ?: throw JSONException("not an address")
+    canonicalAddress(text) ?: throw JSONException("not an address")
+
+internal fun canonicalAddress(text: String): String? = (Prefix.parse("$text/128") ?: Prefix.parse("$text/32"))?.address
 
 private fun dnsName(text: String): String = text.takeIf(::isDnsName) ?: throw JSONException("not a DNS name")
 
-private val DNS_NAME = Regex("[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
+private val LABEL = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
-/** Whether the text is a DNS name as the library writes it. Such a name can become part of a link. */
-internal fun isDnsName(text: String) = text.length <= 253 && DNS_NAME.matches(text)
+/**
+ * Whether the text is a DNS name as the library writes it. Such a name can become part of a link. If its last label had only digits, it
+ * could be an address.
+ */
+internal fun isDnsName(text: String): Boolean {
+    if (text.length > 253) return false
+    val labels = text.split('.')
+    return labels.all(LABEL::matches) && labels.last().any { it !in '0'..'9' }
+}
 
 /**
  * The library can quote a configuration that nobody trusts yet. Line breaks and invisible

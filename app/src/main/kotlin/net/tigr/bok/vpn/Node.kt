@@ -1,5 +1,6 @@
 package net.tigr.bok.vpn
 
+import java.util.concurrent.atomic.AtomicInteger
 import net.tigr.bok.core.BokCore
 import net.tigr.bok.core.createBok
 
@@ -18,4 +19,7 @@ object Node {
     /** The connection of the node that runs. */
     @Volatile
     var running = Running()
+
+    /** Changes after a list of names was stored. */
+    val lists = AtomicInteger()
 }

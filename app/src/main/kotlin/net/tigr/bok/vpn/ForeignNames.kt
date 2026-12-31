@@ -11,6 +11,7 @@ import android.system.OsConstants
 import androidx.annotation.RequiresApi
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.Future
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -29,6 +30,9 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
     /** A query that is not answered yet. */
     private class Open(val number: Int) {
         val cancel = CancellationSignal()
+
+        /** Ends it when it takes too long. */
+        var timeout: Future<*>? = null
     }
 
     private val lock = Any()
@@ -76,19 +80,18 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
     fun networkChanged() = synchronized(lock) { open.values.toList() }.forEach { finish(it, EMPTY) }
 
     private fun receive() {
-        val buffer = ByteBuffer.allocate(HEADER + MAX_QUERY)
+        val packet = ByteArray(HEADER + MAX_QUERY)
         while (true) {
-            buffer.clear()
             val length = try {
-                Os.read(socket.fileDescriptor, buffer)
+                Os.read(socket.fileDescriptor, packet, 0, packet.size)
             } catch (e: ErrnoException) {
                 if (e.errno == OsConstants.EINTR) continue
                 return
             }
             if (length <= 0) return
             if (length < HEADER) continue
-            when (buffer.get(0).toInt()) {
-                QUERY -> ask(buffer.getInt(1), buffer.array().copyOfRange(HEADER, length))
+            when (packet[0].toInt()) {
+                QUERY -> ask(ByteBuffer.wrap(packet).getInt(1), packet.copyOfRange(HEADER, length))
                 NEW_LIST -> quietly(newList)
             }
         }
@@ -117,13 +120,21 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
             open[number] = new
             same to oldest
         }
-        same?.let { quietly(it.cancel::cancel) }
+        same?.let {
+            it.timeout?.cancel(false)
+            quietly(it.cancel::cancel)
+        }
         oldest?.let { finish(it, EMPTY) }
         try {
             val network = below()
             val question = Question.parse(query)
             if (network == null || question == null) return finish(new, EMPTY)
-            timer.schedule({ finish(new, EMPTY) }, TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            val timeout = timer.schedule({ finish(new, EMPTY) }, TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            synchronized(lock) {
+                new.timeout = timeout
+                // It can have ended meanwhile, for example because the network has changed.
+                if (open[number] !== new) timeout.cancel(false)
+            }
             if (Build.VERSION.SDK_INT >= 29 && !question.isLocal) askRaw(network, query, new) else askAddresses(network, question, new)
         } catch (e: Throwable) {
             finish(new, EMPTY)
@@ -161,10 +172,13 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
         synchronized(lock) {
             if (open[asked.number] !== asked) return
             open.remove(asked.number)
+            // Otherwise the tasks of answered queries would pile up.
+            asked.timeout?.cancel(false)
             // After the end, the number of the descriptor can belong to another file.
             if (!closed) quietly {
                 val content = if (answer.size <= MAX_ANSWER) answer else EMPTY
-                Os.write(socket.fileDescriptor, ByteBuffer.allocate(HEADER + content.size).put(ANSWER.toByte()).putInt(asked.number).put(content).apply { flip() })
+                val packet = ByteBuffer.allocate(HEADER + content.size).put(ANSWER.toByte()).putInt(asked.number).put(content).array()
+                Os.write(socket.fileDescriptor, packet, 0, packet.size)
             }
         }
         quietly(asked.cancel::cancel)

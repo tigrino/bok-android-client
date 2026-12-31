@@ -34,6 +34,8 @@ enum class LookupsOff {
 fun lookupsOff(checked: CheckResult.Valid, agreed: Agreement?, provider: Boolean): LookupsOff? {
     val names = checked.names ?: return LookupsOff.NO_NAMES
     return when {
+        // The service refuses such a network before.
+        agreed != null && (agreed.zone != names.zone || agreed.hosts != names.hosts) -> LookupsOff.NOT_AGREED
         agreed == null && !(names.zone == DEFAULT_ZONE && names.hosts.isEmpty() && checked.dns == null) -> LookupsOff.NOT_AGREED
         names.servers.isEmpty() -> LookupsOff.NO_SERVERS
         provider -> LookupsOff.PROVIDER
@@ -42,6 +44,6 @@ fun lookupsOff(checked: CheckResult.Valid, agreed: Agreement?, provider: Boolean
 }
 
 /** Whether names of public websites can end in [zone]. The user is then asked about it separately. */
-fun isPublicZone(zone: String): Boolean = zone != DEFAULT_ZONE && zone != "internal" && !zone.endsWith(".home.arpa")
+fun isPublicZone(zone: String): Boolean = zone != DEFAULT_ZONE && zone != "internal" && zone != "home.arpa" && !zone.endsWith(".home.arpa")
 
 private const val DEFAULT_ZONE = "bok"

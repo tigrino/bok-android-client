@@ -35,11 +35,12 @@ class Question(val name: String, val type: Int, private val query: ByteArray, pr
                 val length = query.getOrNull(i)?.toInt() ?: return null
                 if (length == 0) break
                 // Negative and larger values are references, which a question does not have.
-                if (length !in 1..63 || i + 1 + length >= query.size || i > 12 + 255) return null
+                if (length !in 1..63 || i + 1 + length >= query.size) return null
                 labels += String(query, i + 1, length, Charsets.ISO_8859_1).lowercase()
                 i += length + 1
             }
-            if (i + 5 > query.size) return null
+            // RFC 1035: at most 255 bytes with all lengths.
+            if (i + 1 - 12 > 255 || i + 5 > query.size) return null
             val type = (query[i + 1].toInt() and 255 shl 8) or (query[i + 2].toInt() and 255)
             return Question(labels.joinToString("."), type, query, i + 5)
         }

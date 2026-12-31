@@ -95,9 +95,11 @@
     <string name="own_dns">All name lookups go to %1$s</string>
     <string name="own_dns_domains">Names in %1$s are looked up by %2$s</string>
     <string name="zone">Names that end in .%1$s lead into this network</string>
+    <string name="bare_names">A name without a dot, such as printer, is looked for in this network first, as printer.%1$s.</string>
     <string name="public_zone">All names in %1$s, also those of public websites, lead into this network</string>
     <string name="fixed_names">Fixed names:\n%1$s</string>
     <string name="names_provider">Names such as nas.%1$s do not work, because this device uses the private DNS provider %2$s. Addresses work. For names, set Private DNS to Automatic in Android\'s network settings. Your other lookups are then encrypted only where the network supports it.</string>
+    <string name="names_blocked">No names can be looked up now, because this device uses the private DNS provider %1$s. Switch the network off and on again.</string>
     <string name="names_possible">This network can use names.</string>
     <string name="use_names">Use names</string>
     <string name="names_no_servers">This network cannot look up names. Ask your administrator.</string>
@@ -233,11 +235,12 @@
     <string name="copy_address">Copy address</string>
     <string name="open_in_browser">Open in browser</string>
     <string name="browser_connect_first">To open it in the browser, connect first.</string>
+    <string name="browser_outdated">The network has other settings than when it was connected. Switch it off and on again.</string>
     <string name="browser_none">No default browser is set. Copy the name instead.</string>
     <string name="browser_outside">%1$s is left out of the VPN. Change it under Apps outside the VPN, and connect again.</string>
     <string name="device_expired">The certificate of this device has expired. Ask your administrator.</string>
     <string name="device_address">This device has no address in your network. Ask your administrator.</string>
-    <string name="device_replaced">Another device has the address of this one now.</string>
+    <string name="device_replaced">Another device or a fixed name has taken over the address or the name of this one.</string>
     <string name="device_characters">The name contains characters that are not possible here, so only its address works.</string>
     <string name="device_reserved">This name has a special meaning, so only the address works.</string>
     <string name="device_dots">The ending of this name does not belong to this network, so only the address works.</string>

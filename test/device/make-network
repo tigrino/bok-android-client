@@ -20,6 +20,8 @@ The keys of the CAs are deleted at the end. Files of an earlier run are replaced
     invite.parts, invite.txt    invitation for the device "invited", 10.20.30.9, as shown on the screen:
                                 the text of each QR code in a line, and the joined text
     invite.file, .password      the same for the device "invited-file", 10.20.30.10, as protected file
+    many.names                  a stored list of names, as long as possible: devices in the lists of the lighthouses
+                                10.20.30.1 and 10.20.30.2, whose names make the longest answer of the library
     twin-ca.crt, twin.txt       another CA with the same name as that of the network, and an open
                                 invitation from it
 
@@ -328,6 +330,26 @@ def invitations(directory, cert, write):
         shutil.rmtree(place)
 
 
+def many_names(directory, issue):
+    """A stored list by bok/doc/DESIGN.md, sections 15.3 and 15.4, with two lists of almost 128 KiB."""
+    limits = [128 << 10, (128 << 10) - 64]  # Both and what surrounds them are at most 256 KiB.
+    content, number = b"\x02", 0
+    for lighthouse, limit in enumerate(limits, 1):
+        entries = b""
+        while True:
+            # Go writes each "<" with six characters in JSON.
+            issue("<" * 240 + "%05d" % number, "10.20.30.%d/24" % (20 + number % 200), "many.crt", "-in-pub", "phone.pub")
+            raw = read_pem(os.path.join(directory, "many.crt"))[1]
+            os.remove(os.path.join(directory, "many.crt"))
+            entry = b"\x02" + struct.pack(">H", len(raw)) + raw
+            if len(entries) + len(entry) > limit:
+                break
+            entries += entry
+            number += 1
+        content += b"\x04" + bytes((10, 20, 30, lighthouse)) + struct.pack(">I", len(entries)) + entries
+    return b"boknames1:" + base64.urlsafe_b64encode(content).rstrip(b"=")
+
+
 def create(directory):
     def cert(*arguments):
         program("bok-cert", *arguments, cwd=directory)
@@ -355,6 +377,7 @@ def create(directory):
     move_times(os.path.join(directory, "phone.crt"), os.path.join(directory, "future.crt"),
                os.path.join(directory, "ca.key"), created + 60 * DAY, created + 90 * DAY)
     write("unicode.name", UNICODE_NAME.encode())
+    write("many.names", many_names(directory, issue))
     write("keys", program("bok", "keygen"))
     write("phone.yml", PHONE.encode())
     write("created", b"%d\n" % created)

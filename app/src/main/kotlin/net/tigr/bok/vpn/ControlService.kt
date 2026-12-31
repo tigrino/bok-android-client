@@ -8,7 +8,7 @@ class ControlService : Service() {
     private val binder = object : IControl.Stub() {
         override fun status() = if (Node.starting) """{"state":"starting"}""" else Node.core.status()
         override fun currentId() = Node.currentId
-        override fun running() = Node.running.toJson()
+        override fun running() = Node.running.copy(lists = Node.lists.get()).toJson()
         override fun version() = Node.core.version()
     }
 

@@ -20,11 +20,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
@@ -47,11 +53,13 @@ fun NamesStatements(checked: Checked, result: CheckResult.Valid, confirm: Boolea
         } else {
             Text(stringResource(R.string.zone, names.zone))
         }
+        Text(stringResource(R.string.bare_names, names.zone), style = MaterialTheme.typography.bodySmall)
         if (names.hosts.isNotEmpty()) {
             Text(stringResource(R.string.fixed_names, names.hosts.joinToString("\n") { "${it.name}: ${it.addresses.joinToString()}" }))
         }
     }
     val dns = result.dns ?: return
+    if (dns.searchDomains.isNotEmpty()) Text(stringResource(R.string.search_domains, dns.searchDomains.joinToString()))
     if (dns.servers.isNotEmpty()) {
         // Without names in the network, Android sends everything to these servers.
         val domains = if (result.names?.servers.isNullOrEmpty()) emptyList() else dns.matchDomains
@@ -64,10 +72,21 @@ fun dnsText(servers: List<String>, domains: List<String>): String =
     if (domains.isEmpty()) stringResource(R.string.own_dns, servers.joinToString())
     else stringResource(R.string.own_dns_domains, domains.joinToString(), servers.joinToString())
 
-/** Why names do not work in the running connection. [useNames] leads to the question about them. */
+/** Why names do not work in the running connection. [useNames] leads to the question about them, null if that is not possible now. */
 @Composable
-fun NamesNotice(connection: Connection, network: Summary, useNames: () -> Unit) {
+fun NamesNotice(connection: Connection, network: Summary, useNames: (() -> Unit)?) {
     if (connection.id != network.id || connection.running.id != network.id) return
+    // Normally the service connects again within seconds.
+    var blocked by remember { mutableStateOf(false) }
+    val provider = connection.provider
+    LaunchedEffect(provider != null && connection.running.off == null) {
+        blocked = false
+        if (provider != null && connection.running.off == null) {
+            delay(10_000)
+            blocked = true
+        }
+    }
+    if (blocked) ErrorText(stringResource(R.string.names_blocked, provider.orEmpty()))
     when (connection.running.off) {
         LookupsOff.PROVIDER -> Text(
             stringResource(R.string.names_provider, zoneOf(network), connection.provider ?: stringResource(R.string.unknown)),
@@ -75,7 +94,7 @@ fun NamesNotice(connection: Connection, network: Summary, useNames: () -> Unit) 
         )
         LookupsOff.NOT_AGREED -> {
             Text(stringResource(R.string.names_possible), style = MaterialTheme.typography.bodySmall)
-            TextButton(useNames) { Text(stringResource(R.string.use_names)) }
+            if (useNames != null) TextButton(useNames) { Text(stringResource(R.string.use_names)) }
         }
         LookupsOff.NO_SERVERS -> Text(stringResource(R.string.names_no_servers), style = MaterialTheme.typography.bodySmall)
         LookupsOff.NO_NAMES, null -> Unit
@@ -192,7 +211,11 @@ private fun obstacle(context: Context, network: Summary, device: Device, connect
         LookupsOff.NO_SERVERS -> return context.getString(R.string.names_no_servers)
         LookupsOff.NO_NAMES -> return context.getString(R.string.network_without_names)
     }
+    if (connection.provider != null) return context.getString(R.string.names_blocked, connection.provider)
     if (device.name == null) return context.getString(problemText(device.problem.orEmpty()))
+    // The list comes from the stored settings, which can be newer. The node would ask a foreign DNS server for the name of another zone.
+    val zone = running.zone
+    if (zone == null || device.name != zone && !device.name.endsWith(".$zone")) return context.getString(R.string.browser_outdated)
     val browser = defaultBrowser(context) ?: return context.getString(R.string.browser_none)
     if (browser in running.excludedApps) return context.getString(R.string.browser_outside, appName(context, browser))
     return null
@@ -203,7 +226,9 @@ private fun defaultBrowser(context: Context): String? {
     // Not the name of a device, which would tell other apps about it.
     val view = Intent(Intent.ACTION_VIEW, Uri.parse("http://example.com/")).addCategory(Intent.CATEGORY_BROWSABLE)
     val found = context.packageManager.resolveActivity(view, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo ?: return null
-    return found.packageName.takeIf { it != "android" }
+    // Some vendors have a dialog of their own for the question which app to use. It is not among the apps that open pages.
+    val all = context.packageManager.queryIntentActivities(view, PackageManager.MATCH_ALL).map { it.activityInfo.packageName }
+    return found.packageName.takeIf { it != "android" && it in all }
 }
 
 private fun appName(context: Context, id: String): String = try {

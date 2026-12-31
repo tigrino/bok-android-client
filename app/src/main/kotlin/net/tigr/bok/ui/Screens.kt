@@ -208,7 +208,7 @@ fun NetworkScreen(
     asking?.let { checked ->
         UseNamesQuestion(checked) { yes ->
             asking = null
-            if (yes) model.useNames(network.id, checked)
+            if (yes) model.useNames(network.id, checked) else checked.zoneConfirmed = false
         }
     }
     selected?.let { DeviceDialog(model, network, it) { selected = null } }
@@ -223,7 +223,7 @@ fun NetworkScreen(
                 )
                 Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
                     connection.problem?.takeIf { it.id == network.id }?.let { ErrorText(it.text) }
-                    NamesNotice(connection, network) { asking = details?.offer }
+                    NamesNotice(connection, network, details?.offer?.let { offer -> { asking = offer } })
                     // Otherwise the notice offers it.
                     if (!current) details?.offer?.let { offer ->
                         Text(stringResource(R.string.names_possible))
@@ -239,7 +239,8 @@ fun NetworkScreen(
                     if (!current || connection.running.off == null) network.agreed?.zone?.let { Text(stringResource(R.string.zone, it)) }
                     // With a fixed provider for Private DNS, these servers are not used.
                     if (network.dnsServers.isNotEmpty() && connection.provider == null) {
-                        val lookups = current && connection.running.off == null
+                        // Without lookups, Android sends everything to these servers.
+                        val lookups = if (current) connection.running.off == null else network.agreed?.zone != null
                         Text(dnsText(network.dnsServers, if (lookups) network.agreed?.matchDomains.orEmpty() else emptyList()))
                     }
                     val outside = remember(network) { uncovered(network.dnsServers, network.routes.mapNotNull(Prefix::parse)) }
@@ -250,7 +251,7 @@ fun NetworkScreen(
                 Heading(stringResource(R.string.devices))
                 details?.let { known ->
                     val text = when {
-                        !known.hasNames -> R.string.network_without_names
+                        known.hasNames == false -> R.string.network_without_names
                         known.hosts.isNullOrEmpty() -> R.string.names_from_lighthouse
                         else -> null
                     }

@@ -1,10 +1,13 @@
 package net.tigr.bok
 
+import net.tigr.bok.core.Agreement
+import net.tigr.bok.core.FixedName
 import net.tigr.bok.data.Network
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Sections 4 and 9.2: the JSON of a network. */
@@ -29,9 +32,10 @@ class NetworkTest {
         renewedBy: String? = null,
         deviceName: String? = null,
         addresses: List<String>? = null,
+        agreed: Agreement? = null,
     ) = Network(
         id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, excludedApps,
-        created = created, renewedBy = renewedBy, deviceName = deviceName, addresses = addresses,
+        created = created, renewedBy = renewedBy, deviceName = deviceName, addresses = addresses, agreed = agreed,
     )
 
     private fun assertSame(expected: Network, actual: Network) {
@@ -48,6 +52,7 @@ class NetworkTest {
         assertEquals(expected.renewedBy, actual.renewedBy)
         assertEquals(expected.deviceName, actual.deviceName)
         assertEquals(expected.addresses, actual.addresses)
+        assertEquals(expected.agreed, actual.agreed)
     }
 
     private fun roundTrip(network: Network) = assertSame(network, Network.fromJson(id, network.toJson()))
@@ -125,6 +130,79 @@ class NetworkTest {
         assertSame(read, Network.fromJson(id, read.withExcludedApps(read.excludedApps).toJson()))
     }
 
+    // --- the agreement about names, sections 4 and 13.2
+
+    private val agreement = Agreement(
+        zone = "example.com",
+        hosts = listOf(FixedName("b.example.com", listOf("192.0.2.10", "2001:db8::10")), FixedName("a.example.com", listOf("10.20.30.91"))),
+        searchDomains = listOf("search.example.net", "example.org"),
+        matchDomains = listOf("match.example.net"),
+    )
+
+    /** Every field differs from its default. */
+    private fun complete(agreed: Agreement?) = network(
+        pki = Network.pki("ca", "cert", "key"), allTraffic = true, dnsServers = listOf("10.20.30.5"), excludedApps = setOf("com.example.a"),
+        created = "2026-12-30T00:00:00Z", renewedBy = "WFQG-WM6W-TZKC-FPQQ", deviceName = "phone", addresses = listOf("10.20.30.7/24"),
+        agreed = agreed,
+    )
+
+    @Test
+    fun roundTripKeepsTheAgreement() {
+        roundTrip(complete(agreement))
+        roundTrip(complete(null))
+        // Without names. This is not the same as no agreement.
+        roundTrip(complete(Agreement(null, emptyList(), emptyList(), emptyList())))
+        roundTrip(complete(Agreement(null, emptyList(), listOf("example.com"), listOf("example.net"))))
+        roundTrip(complete(Agreement("bok", emptyList(), emptyList(), emptyList())))
+        roundTrip(complete(Agreement("bok", listOf(FixedName("a.bok", emptyList())), listOf(awkward), listOf("", "null"))))
+        roundTrip(complete(Agreement("null", emptyList(), emptyList(), emptyList())))
+    }
+
+    @Test
+    fun aNetworkOf100HasNoAgreement() {
+        val stored = JSONObject(complete(agreement).toJson())
+        assertTrue("the agreement is the field names", stored.has("names"))
+        stored.remove("names")
+        assertSame(complete(null), Network.fromJson(id, stored.toString()))
+        stored.put("names", JSONObject.NULL)
+        assertSame(complete(null), Network.fromJson(id, stored.toString()))
+        assertNull(Network(id, "home", "", "", null, "", false, emptyList(), emptyList()).agreed)
+    }
+
+    @Test
+    fun withAgreementChangesNothingElse() {
+        for (before in listOf(null, Agreement("bok", emptyList(), emptyList(), emptyList()))) {
+            val network = complete(before)
+            val after = network.withAgreement(agreement)
+            assertEquals(id, after.id)
+            assertSame(complete(agreement), after)
+            assertEquals("the old object", before, network.agreed)
+        }
+    }
+
+    @Test
+    fun excludedAppsDoNotChangeTheAgreement() {
+        val apps = complete(agreement).excludedApps
+        assertSame(complete(agreement), complete(agreement).withExcludedApps(setOf("com.example.b")).withExcludedApps(apps))
+        assertSame(complete(null), complete(null).withExcludedApps(apps))
+    }
+
+    @Test
+    fun publicPkiHasNoPrivateKey() {
+        fun fields(text: String?) = JSONObject(text!!).let { json -> json.keys().asSequence().toSet().associateWith { json.getString(it) } }
+        val pem = "-----BEGIN EXAMPLE-----\nQUJD+/==\n-----END EXAMPLE-----\n"
+        assertEquals(mapOf("ca" to pem, "cert" to awkward), fields(network(pki = Network.pki(pem, awkward, "key-secret")).publicPki))
+        assertEquals(mapOf("ca" to pem, "cert" to pem), fields(network(pki = Network.pki(pem, pem, "")).publicPki))
+        assertEquals(mapOf("cert" to "B"), fields(network(pki = Network.pki("", "B", "key-secret")).publicPki))
+        assertNull(network(pki = null).publicPki)
+        // Only the key, the rest is in the configuration.
+        assertFalse(network(pki = Network.pki("", "", "key-secret")).publicPki.orEmpty().contains("secret"))
+        // The network itself keeps its key.
+        val network = network(pki = Network.pki("A", "B", "C"))
+        network.publicPki
+        assertEquals("C", JSONObject(network.pki!!).getString("key"))
+    }
+
     @Test
     fun excludedAppsDoNotChangeTheDevice() {
         val network = network(deviceName = "phone", addresses = listOf("10.20.30.7/24"))
@@ -184,7 +262,8 @@ class NetworkTest {
     fun toStringContainsNoSecret() {
         val pki = Network.pki("ca-secret", "cert-secret", "key-secret")
         val network = network(config = "config-secret", keys = "keys-secret", pki = pki)
-        for (text in listOf("$network", "${network.withExcludedApps(setOf("com.example.a"))}")) {
+        val others = listOf(network.withExcludedApps(setOf("com.example.a")), network.withAgreement(agreement))
+        for (text in listOf("$network") + others.map { "$it" }) {
             assertFalse(text, text.contains("secret"))
         }
     }

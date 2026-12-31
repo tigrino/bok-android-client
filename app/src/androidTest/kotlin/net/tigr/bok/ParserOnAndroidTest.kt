@@ -1,13 +1,22 @@
 package net.tigr.bok
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import net.tigr.bok.core.Agreement
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.FixedName
+import net.tigr.bok.core.Host
+import net.tigr.bok.core.HostList
+import net.tigr.bok.core.LookupsOff
+import net.tigr.bok.core.Names
 import net.tigr.bok.core.NodeStatus
 import net.tigr.bok.core.ReplyResult
 import net.tigr.bok.core.RequestResult
+import net.tigr.bok.core.storedNames
 import net.tigr.bok.data.Network
+import net.tigr.bok.vpn.Running
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -170,6 +179,100 @@ class ParserOnAndroidTest {
             val read = Network.fromJson(id, network(created, renewedBy).toJson())
             assertEquals(created, read.created)
             assertEquals(renewedBy, read.renewedBy)
+        }
+    }
+
+    // --- names, sections 3.1 and 13.7
+
+    private fun names(names: String) = CheckResult.parse(result(more = ", \"names\": $names"))
+
+    @Test
+    fun namesOfACheck() {
+        val text = """{"zones": ["bok"], "servers": ["10.20.30.1"], "search_domains": ["bok"], "hosts": [{"names": ["printer.bok"],
+            "addrs": ["192.0.2.10"]}]}"""
+        val expected = Names("bok", listOf("10.20.30.1"), listOf("bok"), listOf(FixedName("printer.bok", listOf("192.0.2.10"))))
+        assertEquals(expected, (names(text) as CheckResult.Valid).names)
+        assertNull((names("null") as CheckResult.Valid).names)
+        val nulls = names("""{"zones": ["bok"], "servers": null, "search_domains": null, "hosts": null}""")
+        assertEquals(Names("bok", emptyList(), emptyList(), emptyList()), (nulls as CheckResult.Valid).names)
+    }
+
+    @Test
+    fun namesOfACheckAreNotConverted() {
+        val wrong = listOf(
+            "5", "\"bok\"", "[]", "{}", """{"zones": "bok"}""", """{"zones": [5]}""", """{"zones": [true]}""", """{"zones": [null]}""",
+            """{"zones": null}""", """{"zones": ["bok"], "servers": "10.20.30.1"}""", """{"zones": ["bok"], "servers": [10]}""",
+            """{"zones": ["bok"], "search_domains": [5]}""", """{"zones": ["bok"], "search_domains": [null]}""",
+            """{"zones": ["bok"], "hosts": {}}""", """{"zones": ["bok"], "hosts": [{"names": [5], "addrs": ["192.0.2.10"]}]}""",
+            """{"zones": ["bok"], "hosts": [{"names": ["a.bok"], "addrs": null}]}""",
+            """{"zones": ["bok"], "hosts": [{"names": ["a.bok"], "addrs": [5]}]}""",
+        )
+        for (text in wrong) {
+            val parsed = names(text)
+            assertTrue("$text gave $parsed", parsed is CheckResult.Invalid && parsed.code == "internal")
+        }
+        for (fingerprint in listOf("5", "[]", "{}", "true")) {
+            internal(result(certificate = """{"name": "phone", "not_after": "2027-12-01T00:00:00Z", "fingerprint": $fingerprint}"""))
+        }
+        val missing = result(certificate = """{"name": "phone", "not_after": "2027-12-01T00:00:00Z", "fingerprint": null}""")
+        assertNull((CheckResult.parse(missing) as CheckResult.Valid).fingerprint)
+    }
+
+    @Test
+    fun oddDevicesDoNotHideOthers() {
+        val good = """{"names": ["nas.bok"], "certificate": "nas", "addrs": ["10.20.30.5"], "problem": null}"""
+        val odd = listOf(
+            "null", "5", "\"x\"", "[]", "{}", """{"names": null, "certificate": null, "addrs": null, "problem": null}""",
+            """{"names": [5, null], "certificate": null, "addrs": [5, null], "problem": 5}""",
+        )
+        val parsed = HostList.parse("""{"node": "77aa", "zones": ["bok"], "hosts": [${(odd + good).joinToString(", ")}], "stored": "boknames1:AA"}""")
+        val hosts = (parsed as HostList.Hosts).hosts
+        assertEquals("bok", parsed.zone)
+        assertEquals(Host(listOf("nas.bok"), "nas", listOf("10.20.30.5"), null), hosts.last())
+        assertTrue("$hosts", hosts.none { it.certificate == null })
+        assertNull((HostList.parse("""{"zones": null, "hosts": [$good]}""") as HostList.Hosts).zone)
+    }
+
+    @Test
+    fun brokenListsNeverThrow() {
+        for (text in listOf("", "null", "[]", "42", "{", "not JSON", "[".repeat(100_000), "{\"a\":".repeat(100_000), "{\"hosts\":[".repeat(100_000))) {
+            assertTrue(text.take(20), HostList.parse(text) is HostList.Failed)
+            assertNull(text.take(20), storedNames(text))
+            assertNull(text.take(20), Running.parse(text).id)
+        }
+        val deep = "[".repeat(100_000) + "]".repeat(100_000)
+        HostList.parse("""{"zones": ["bok"], "hosts": [{"names": $deep}]}""")
+        storedNames("""{"node": "77aa", "stored": "boknames1:AA", "x": $deep}""")
+        names(deep)
+    }
+
+    @Test
+    fun storedNamesAreNotConverted() {
+        assertEquals("boknames1:AA", storedNames("""{"node": "77aa", "stored": "boknames1:AA"}""")!!.text)
+        for (text in listOf("""{"node": 5, "stored": "x"}""", """{"node": "77aa", "stored": 5}""", """{"node": null, "stored": "x"}""", """{"node": "77aa", "stored": null}""")) {
+            assertNull(text, storedNames(text))
+        }
+    }
+
+    @Test
+    fun theConnectionIsKept() {
+        for (off in LookupsOff.entries + null) {
+            for (id in listOf(null, "3f0c2a5e-8b1d-4c6f-9a7e-0123456789ab")) {
+                val running = Running(id = id, off = off, zone = if (off == null) "bok" else null, excludedApps = setOf("com.example.a"), lists = 3)
+                assertEquals(running, Running.parse(running.toJson()))
+            }
+        }
+        assertEquals(Running(), Running.parse(Running().toJson()))
+    }
+
+    @Test
+    fun theAgreementOfANetworkIsKept() {
+        val id = "3f0c2a5e-8b1d-4c6f-9a7e-0123456789ab"
+        val before = Network(id, "a", "b", "c", null, "d", false, emptyList(), emptyList())
+        assertNull(Network.fromJson(id, before.toJson()).agreed)
+        for (zone in listOf(null, "bok", "null")) {
+            val agreement = Agreement(zone, listOf(FixedName("printer.bok", listOf("192.0.2.10"))), listOf("example.com"), listOf("example.net"))
+            assertEquals(agreement, Network.fromJson(id, before.withAgreement(agreement).toJson()).agreed)
         }
     }
 }

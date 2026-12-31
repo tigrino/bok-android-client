@@ -9,6 +9,8 @@ import java.io.File
 import java.util.UUID
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
+import net.tigr.bok.core.Agreement
+import net.tigr.bok.core.FixedName
 import net.tigr.bok.data.KeyMissingException
 import net.tigr.bok.data.Listing
 import net.tigr.bok.data.Loaded
@@ -132,6 +134,21 @@ class NetworkStoreTest {
                 assertEquals(addresses, loaded.addresses)
             }
         }
+    }
+
+    /** Sections 4 and 13.2: what the user has agreed to is stored, and the screens get it. */
+    @Test
+    fun theAgreementIsStored() {
+        val agreement = Agreement(
+            "example.com", listOf(FixedName("printer.example.com", listOf("192.0.2.10", "2001:db8::10"))), listOf("example.net"), listOf("example.org"),
+        )
+        store().save(network())
+        assertNull((store().load(idA) as Loaded.Found).network.agreed)
+        assertNull(store().list().networks.single().agreed)
+        store().save(network().withAgreement(agreement))
+        assertFound(network())
+        assertEquals(agreement, (store().load(idA) as Loaded.Found).network.agreed)
+        assertEquals(agreement, store().list().networks.single().agreed)
     }
 
     @Test

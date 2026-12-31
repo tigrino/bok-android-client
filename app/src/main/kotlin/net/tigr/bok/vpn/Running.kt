@@ -11,6 +11,8 @@ data class Running(
     val id: String? = null,
     /** Why the node answers no lookups, or null if it does. */
     val off: LookupsOff? = null,
+    /** The names that the node answers end in it. Null if it answers none. */
+    val zone: String? = null,
     val excludedApps: Set<String> = emptySet(),
     /** Differs after a list of names was stored. */
     val lists: Int = 0,
@@ -19,6 +21,7 @@ data class Running(
         .put("id", id ?: JSONObject.NULL)
         .put("lookups", off == null)
         .put("off", off?.name ?: JSONObject.NULL)
+        .put("zone", zone ?: JSONObject.NULL)
         .put("excluded_apps", JSONArray(excludedApps.sorted()))
         .put("lists", lists)
         .toString()
@@ -30,6 +33,7 @@ data class Running(
             Running(
                 id = if (o.isNull("id")) null else o.getString("id"),
                 off = if (o.isNull("off")) null else LookupsOff.valueOf(o.getString("off")),
+                zone = if (o.isNull("zone")) null else o.getString("zone"),
                 excludedApps = (0 until apps.length()).map(apps::getString).toSet(),
                 lists = o.getInt("lists"),
             )

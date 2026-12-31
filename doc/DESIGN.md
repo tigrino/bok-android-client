@@ -177,9 +177,10 @@ data class NodeStatus(val state: String, val peers: List<Peer>, val droppedForTi
   refused, because a hostile configuration could block the app with them.
 - `names` can be missing or null: `{"zones": ["bok"], "servers": ["10.20.30.1"], "search_domains": ["bok"], "hosts": [{"names": ["printer.bok"],
   "addrs": ["192.0.2.10"]}]}`. `zones` has exactly one entry, and `names` of a host as well. Both must be DNS names in lower case: at most 253
-  characters, labels of letters, digits and hyphens, which neither begin nor end with a hyphen. `addrs` is required, `servers`,
+  characters, labels of 1 to 63 letters, digits and hyphens, which neither begin nor end with a hyphen, and the last label not only of digits. The library
+  checks everything else, such as the length of a zone. `addrs` is required, `servers`,
   `search_domains` and `hosts` can be missing. Addresses are treated like DNS servers, and search domains like those of `dns`. At most 16
-  entries for each list and 256 hosts are accepted. `fingerprint` is a field of `certificate` and can be missing. Everything else is
+  entries for each list, 17 search domains and 256 hosts are accepted. `fingerprint` is a field of `certificate` and can be missing. Everything else is
   `Invalid` with the code `internal`: what the user is not shown must not take effect.
 - `NodeStatus.parse` reads
 
@@ -837,7 +838,7 @@ Remaining risks:
   can accept an old one.
 - The provider of a mail or messenger service sees the name of the device in a request, and that Bok is used.
 
-## 13. Names of hosts (*planned for 1.1.0*)
+## 13. Names of hosts (since 1.1.0)
 
 The user reaches a device of the network by its complete name, for example `nas.bok`. If only `nas` is typed, Android adds the ending, because
 it is set as search domain. A certificate that says only `nas` is answered as `nas.bok`. The library holds the list of names and answers
@@ -863,7 +864,8 @@ Android 15. The provider is known from `LinkProperties.privateDnsServerName` of 
 
 - Without a network below, the last known value counts.
 - It is compared while a node runs, and once more directly after a start. A value that has been different for two seconds leads to one new connection of the kind of section 9.4. If that is refused, the old
-  node goes on, nothing is stored as an error, and there is no further attempt before the next change.
+  node goes on, and there is no further attempt before the next change. If a provider has gone, nothing is stored as an error. If one has appeared, the reason is stored and shown,
+  because no name at all can be looked up with the DNS servers of the old node. The page of the network says that, too, after 10 seconds.
 - During the waiting time after a crash nothing happens, since the start that follows uses the new value anyway.
 
 ### 13.2 What the user agrees to
@@ -871,10 +873,11 @@ Android 15. The provider is known from `LinkProperties.privateDnsServerName` of 
 A configuration decides which names it takes over. Import, reply and invitation therefore show, together with section 8.1:
 
 - the zone: "Names that end in .bok lead into this network". A network has exactly one, and fixed names always lie in it
+- "A name without a dot, such as printer, is looked for in this network first, as printer.bok"
 - all fixed names with their addresses, from `names.hosts` of `check`
 - with `dns`: "Names in example.com are looked up by 10.20.30.5", or "All name lookups go to 10.20.30.5" if `match_domains` is empty
 
-A zone other than `bok`, `internal` or one below `home.arpa` needs a check box of its own, also for an invitation: "All names in example.com, also those of
+A zone other than `bok`, `internal`, `home.arpa` or one below it needs a check box of its own, also for an invitation: "All names in example.com, also those of
 public websites, lead into this network".
 
 `Network` stores what was agreed to: the zone, fixed names, name servers, search domains and match domains. If a start finds something else, the network is refused as in step 2 of section 5.1.
@@ -910,7 +913,9 @@ The text `stored` of the library is kept for each network in a file of its own i
   of the network. The order and this comparison both prevent that the list of one network is stored for another.
 - The fingerprint of the network comes from `certificate.fingerprint` of `check`.
 - Without lookups there is no socket and so no kind 3. The list is then read once a minute.
+- The text `boknames1:AA`, which contains no list, is not stored if there was none or none that could be read at the start.
 - The stored list is read after the last one was written. It is written only if it has changed, at most once in 10 seconds, and the last one before the service ends.
+- The main process removes the list when it deletes a network, not `NetworkStore.delete` itself.
 - `:vpn` never creates the key, and writes only for a network that still exists. Lists count neither for the creation of the key nor for lost networks (section 4). The main process
   removes the list with its network, and lists whose network has no file. It never touches unfinished files of `:vpn`.
 - A list that is missing, cannot be read or is larger than 512 KiB is no error. The start goes on without it, because the library fetches it again. A renewal keeps the list, the library checks it against the CA.
@@ -919,11 +924,12 @@ The text `stored` of the library is kept for each network in a file of its own i
 
 The page of a network shows its devices, connected or not: name, addresses, whether there is a tunnel, directly or through a relay, and a sentence if a device has no name.
 
-- **Source:** always `names` in `:check` with the stored settings and the stored list, when the page is opened and when the stored list has changed. `key` is removed from `pki` before. Configuration and list are passed
+- **Source:** always `names` in `:check` with the stored settings and the stored list, when the page is opened and when the stored list has changed. `key` is removed from `pki` before. A key that an imported configuration itself contains stays there. Configuration and list are passed
   through descriptors, and the result comes back in the same way with at most 2 MiB, because Android limits what it transfers at once. Each end of a pipe has a thread of its own. The call has the same 20 seconds
   as a check, and does not run while a request creates keys.
 - The network is checked as well if it comes from 1.0.0, to find out whether *Use names* is offered.
-- Whether a device is connected, and how, comes from `status`, compared by address. A fixed name has no certificate, so nothing is said about a connection to it. This device is marked. Connected devices that are not in the list are shown as well, with the name in their certificate. So nothing is missing in comparison to
+- Whether a device is connected, and how, comes from `status`, compared by address. A fixed name has no certificate, so nothing is said about a connection to it. This device is marked. A tunnel counts more than a handshake with the
+  same device. A device with the problem `replaced` has no connection, because it is that of its successor. Connected devices that are not in the list, and handshakes with such ones, are shown as well, with the name in their certificate. So nothing is missing in comparison to
   1.0.0 if the lighthouses have an older version.
 - Without a list: "The names come from the lighthouse when you are connected", or "This network has no names" if `names` is null.
 - A tap on a device offers *Copy name*, *Copy address* and, if possible, *Open in browser*.
@@ -936,6 +942,7 @@ It is offered only if all of this is true at the moment of the tap. Otherwise a 
 | this network is connected, not being connected | Connect first |
 | lookups are on in the running connection | see section 13.6 |
 | the device has a name | the sentence for its problem |
+| the name ends in the zone of the running connection. The stored settings can be newer, and the node would send the name to a foreign DNS server | The network has other settings than when it was connected. Switch it off and on again |
 | there is a default browser in the same profile, found with a neutral `http:` address | No default browser is set. Copy the name instead |
 | the running connection does not leave this browser out | BROWSER is left out of the VPN. Change it under *Apps outside the VPN*, and connect again |
 
@@ -945,7 +952,7 @@ The link is sent to exactly this app. `:vpn` says which network runs, whether lo
 |---|---|
 | `expired` | The certificate of this device has expired. Ask your administrator |
 | `address` | This device has no address in your network. Ask your administrator |
-| `replaced` | Another device has the address of this one now |
+| `replaced` | Another device or a fixed name has taken over the address or the name of this one |
 | `characters` | The name contains characters that are not possible here, so only its address works |
 | `reserved` | This name has a special meaning, so only the address works |
 | `dots` | The ending of this name does not belong to this network, so only the address works |
@@ -988,10 +995,11 @@ fun isPublicZone(zone: String): Boolean                                 // needs
 /** An entry of the list on the screen: the devices of hosts, then the peers that are not among them. own are the addresses of this device. */
 data class Device(val name: String?, val certificate: String?, val addresses: List<String>, val problem: String?, val peer: Peer?,
     val own: Boolean = false)
-fun devices(hosts: List<Host>, peers: List<Peer>, own: List<String>): List<Device>
-fun suggestedName(model: String): String                                // "Pixel 8" becomes "pixel-8", at most 63 characters
+fun devices(hosts: List<Host>, peers: List<Peer>, own: List<String>): List<Device>    // own without the length
+fun suggestedName(model: String): String                                // "Pixel 8" becomes "pixel-8", "3310" becomes "device-3310", at most 63 characters, empty if nothing is left
 // vpn
-data class Running(val id: String?, val off: LookupsOff?, val excludedApps: Set<String>, val lists: Int) {
+data class Running(val id: String? = null, val off: LookupsOff? = null, val zone: String? = null, val excludedApps: Set<String> = emptySet(), val lists: Int = 0) {
+    // zone is that of the running node, null if it answers no lookups
     fun toJson(): String
     companion object { fun parse(text: String): Running }               // a text that cannot be read: nothing runs
 }
@@ -1001,7 +1009,8 @@ ICheck { ParcelFileDescriptor names(in ParcelFileDescriptor input); }
 ```
 
 `startNames` owns `tunFd` and `namesFd` in every case, like `start`. The parser follows the rules of section 3.1, except that long lists are cut and never refused: at most 2000 devices, and 16 addresses for each. Names that are no DNS names, addresses that are none, and entries without
-certificate and name are left out. `names` has at most one entry today. One
+certificate and name are left out. Addresses become canonical. The limit is that of the pipe, not that of section 3.1, and `Failed` keeps every code of the library, such as
+`no_names`. More than the limit in a pipe counts like a list that cannot be read. `names` has at most one entry today. One
 odd certificate must not hide all others. A library without `"names": 1` is refused like one with a wrong interface.
 
 ### 13.8 Limits and remaining risks

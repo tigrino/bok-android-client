@@ -32,7 +32,7 @@ sealed interface HostList {
             val certificate = (o.opt("certificate") as? String)?.let(::clean)
             val names = o.optJSONArray("names").texts(MAX_ENTRIES).filter(::isDnsName)
             if (certificate == null && names.isEmpty()) return null
-            val addresses = o.optJSONArray("addrs").texts(MAX_ENTRIES).filter { Prefix.parse("$it/128") != null || Prefix.parse("$it/32") != null }
+            val addresses = o.optJSONArray("addrs").texts(MAX_ENTRIES).mapNotNull(::canonicalAddress)
             return Host(names, certificate, addresses, (o.opt("problem") as? String)?.let(::clean))
         }
 
@@ -44,7 +44,12 @@ sealed interface HostList {
 }
 
 /** The list as the library wants it back at the next start. [node] is the fingerprint of the certificate that it belongs to. */
-data class StoredNames(val node: String, val text: String)
+data class StoredNames(val node: String, val text: String) {
+    companion object {
+        /** The text without any list. */
+        const val NONE = "boknames1:AA"
+    }
+}
 
 /** Reads only the two fields, so that nothing in the list of devices can prevent that it is kept. */
 fun storedNames(answer: String): StoredNames? = try {

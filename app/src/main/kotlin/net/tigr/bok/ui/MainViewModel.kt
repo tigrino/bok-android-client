@@ -79,8 +79,8 @@ data class Connection(
 class Details(
     /** Null if the list could not be read. */
     val hosts: List<Host>?,
-    /** False if names are switched off in the configuration. */
-    val hasNames: Boolean,
+    /** False if names are switched off in the configuration, null if that is not known. */
+    val hasNames: Boolean?,
     /** For the question whether to use the names, or null if nothing has to be asked. */
     val offer: Checked?,
 )
@@ -293,7 +293,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val list = isolated { check -> HostList.parse(send(input).use(check::names).receive(MAX_NAMES)) }
         return Details(
             hosts = (list as? HostList.Hosts)?.hosts,
-            hasNames = if (network.agreed != null) network.agreed.zone != null else valid?.names != null,
+            hasNames = if (network.agreed != null) network.agreed.zone != null else valid?.let { it.names != null },
             offer = examined?.takeIf { valid != null && lookupsOff(valid, null, false) == LookupsOff.NOT_AGREED },
         )
     }
