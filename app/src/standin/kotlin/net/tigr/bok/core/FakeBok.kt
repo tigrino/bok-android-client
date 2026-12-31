@@ -2,11 +2,17 @@ package net.tigr.bok.core
 
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
+import org.json.JSONArray
 import org.json.JSONObject
 
 // MOCK-UP, only in the build type "standin". It stands in for the Bok library in the tests of
@@ -16,7 +22,11 @@ import org.json.JSONObject
 fun createBok(): BokCore = FakeBok()
 
 private class FakeBok : BokCore {
-    private class Node(val tun: ParcelFileDescriptor, val socket: ParcelFileDescriptor?, val status: String) {
+    private class Node(val tun: ParcelFileDescriptor, val socket: ParcelFileDescriptor?, val status: String, val config: String) {
+        /** What the node knows of the devices, see [names]. */
+        @Volatile
+        var devices = JSONArray()
+
         /** The reason, empty for a normal stop. */
         val end = CompletableFuture<String>()
         val closed = CompletableFuture<Unit>()
@@ -28,8 +38,8 @@ private class FakeBok : BokCore {
     private var node: Node? = null
     private var lastReason: String? = null
 
-    /** The configuration of the node that was the last to run. */
-    private var lastConfig: String? = null
+    /** The node that was the last to run. */
+    private var lastNode: Node? = null
 
     private fun instruction(config: String, name: String): String? =
         config.lines().firstOrNull { it.startsWith("#$name ") }?.substringAfter(' ')
@@ -98,20 +108,142 @@ private class FakeBok : BokCore {
             // The time is in seconds since 1970.
             (instruction(config, "valid-from")?.trim()?.toLong() ?: 0) > System.currentTimeMillis() / 1000 ->
                 refusal("cert_not_yet_valid")
-            else -> instruction(config, "recheck").takeUnless { isolated } ?: instruction(config, "check") ?: """{"networks":["10.20.30.3/24"],"unsafe_routes":[],"mtu":1300,
-                "dns":null,"certificate":{"name":"stand-in","not_after":"2030-01-01T00:00:00Z"},
-                "warnings":["This build contains no Bok library and carries no traffic."]}"""
+            else -> result(config)
         }
     }
 
-    // MOCK-UP. The line "#names JSON" is the answer, for a node that runs as well as for stored settings. No lookup is answered.
-    override fun names(config: String?, pki: String?, names: String?): String =
-        (config ?: synchronized(this) { lastConfig })?.let { instruction(it, "names") } ?: refusal("no_names")
+    // "#recheck" is the result for the service, and "#recheck-told" as well, but only while the test has set the property.
+    private fun result(config: String): String =
+        (if (isolated) null else instruction(config, "recheck-told")?.takeIf { told() } ?: instruction(config, "recheck"))
+            ?: instruction(config, "check") ?: """{"networks":["10.20.30.3/24"],"unsafe_routes":[],"mtu":1300,
+                "dns":null,"certificate":{"name":"stand-in","not_after":"2030-01-01T00:00:00Z"},
+                "warnings":["This build contains no Bok library and carries no traffic."]}"""
+
+    /** True after "setprop debug.bok.standin 1". Apps cannot read properties in another way. */
+    private fun told(): Boolean = try {
+        Runtime.getRuntime().exec(arrayOf("getprop", "debug.bok.standin")).inputStream.bufferedReader().readText().trim() == "1"
+    } catch (e: Exception) {
+        false
+    }
+
+    // MOCK-UP of the names. Zone, fixed names and fingerprint are those of the check. The text for the next start is "boknames1:" with
+    // the devices as JSON in Base64. No name is looked up. A node gets its devices from this text and by these lines:
+    //     #hosts JSON           the lighthouse sends this list
+    //     #hosts-count N        the lighthouse sends h1.ZONE to hN.ZONE
+    //     #hosts-grow NAME      one device more than in the text of the last start: NAME1.ZONE, NAME2.ZONE and so on
+    //     #hosts-every SECONDS  with #hosts-grow: again and again
+    //     #hosts-delay SECONDS  the list comes later. A list that comes later is announced through the socket
+    //     #node TEXT            the answers contain this fingerprint instead of that of the check
+    //     #query NAME           the node asks the app for this name, and ends with an error if there is no answer
+    //     #names JSON           replaces every answer of names()
+    override fun names(config: String?, pki: String?, names: String?): String {
+        if (config.isNullOrEmpty() && pki.isNullOrEmpty() && names.isNullOrEmpty()) {
+            val node = synchronized(this) { node ?: lastNode } ?: return refusal("no_names")
+            return answer(node.config, node.devices)
+        }
+        if (config == null || "bok:" !in config) return refusal("config")
+        return answer(config, stored(names))
+    }
+
+    /** The answer for these devices. Null stands for a text that could not be used. */
+    private fun answer(config: String, devices: JSONArray?): String {
+        instruction(config, "names")?.let { return it }
+        val check = JSONObject(result(config))
+        val names = check.optJSONObject("names")
+        val hosts = JSONArray()
+        val fixed = names?.optJSONArray("hosts") ?: JSONArray()
+        for (i in 0 until fixed.length()) hosts.put(JSONObject(fixed.getJSONObject(i).toString()).put("certificate", JSONObject.NULL).put("problem", JSONObject.NULL))
+        if (names != null && devices != null) for (i in 0 until devices.length()) hosts.put(devices.get(i))
+        val text = when {
+            names == null || devices == null -> JSONObject.NULL
+            devices.length() == 0 -> PREFIX + "AA"
+            else -> PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(devices.toString().toByteArray())
+        }
+        return JSONObject()
+            .put("node", instruction(config, "node")?.trim() ?: check.getJSONObject("certificate").optString("fingerprint"))
+            .put("zones", names?.getJSONArray("zones") ?: JSONArray().put("bok"))
+            .put("hosts", hosts).put("lighthouses", JSONArray()).put("stored", text).toString()
+    }
+
+    /** The devices in a stored text, or null if it cannot be used. */
+    private fun stored(text: String?): JSONArray? = when {
+        text.isNullOrEmpty() || text == PREFIX + "AA" -> JSONArray()
+        else -> try {
+            JSONArray(String(Base64.getUrlDecoder().decode(text.removePrefix(PREFIX))))
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** The next list for a node that has this one, or null if the lighthouse sends none. */
+    private fun next(config: String, before: JSONArray): JSONArray? {
+        val zone = JSONObject(result(config)).optJSONObject("names")?.getJSONArray("zones")?.getString(0) ?: return null
+        fun device(name: String, number: Int) = JSONObject().put("names", JSONArray().put("$name$number.$zone")).put("certificate", "$name$number")
+            .put("addrs", JSONArray().put("10.20.30.${100 + number % 100}")).put("problem", JSONObject.NULL)
+        instruction(config, "hosts")?.let { return JSONArray(it) }
+        instruction(config, "hosts-count")?.let { count -> return JSONArray((1..count.trim().toInt()).map { device("h", it) }) }
+        return instruction(config, "hosts-grow")?.let { JSONArray(before.toString()).put(device(it.trim(), before.length() + 1)) }
+    }
+
+    private fun seconds(config: String, name: String) = instruction(config, name)?.trim()?.toLong()?.times(1000)
+
+    /** Lets the list of the lighthouse arrive, now or later. */
+    private fun fetch(node: Node) {
+        val delay = seconds(node.config, "hosts-delay")
+        val every = seconds(node.config, "hosts-every")
+        if (delay == null) next(node.config, node.devices)?.let { node.devices = it }
+        if (delay == null && every == null) return
+        thread(isDaemon = true) {
+            delay?.let {
+                Thread.sleep(it)
+                announce(node)
+            }
+            while (every != null && !node.end.isDone) {
+                Thread.sleep(every)
+                announce(node)
+            }
+        }
+    }
+
+    private fun announce(node: Node) {
+        next(node.config, node.devices)?.let { node.devices = it } ?: return
+        send(node, byteArrayOf(3, 0, 0, 0, 0))
+    }
+
+    private fun send(node: Node, message: ByteArray) = synchronized(node) {
+        try {
+            if (!node.end.isDone) node.socket?.let { Os.write(it.fileDescriptor, message, 0, message.size) }
+        } catch (ignored: ErrnoException) {  // The app has closed its end.
+        }
+    }
+
+    /** Asks for the type A of a name, with the number 1. Section 13.3: the answer comes after 10 seconds at the latest. */
+    private fun query(node: Node, name: String) = thread(isDaemon = true) {
+        val query = ByteArrayOutputStream()
+        query.write(byteArrayOf(1, 0, 0, 0, 1, 0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+        for (label in name.split('.')) {
+            query.write(label.length)
+            query.write(label.toByteArray())
+        }
+        query.write(byteArrayOf(0, 0, 1, 0, 1))
+        val answered = try {
+            send(node, query.toByteArray())
+            val poll = StructPollfd().apply {
+                fd = node.socket!!.fileDescriptor
+                events = OsConstants.POLLIN.toShort()
+            }
+            val answer = ByteArray(9000)
+            Os.poll(arrayOf(poll), 12_000) == 1 && Os.read(poll.fd, answer, 0, answer.size) >= 5 && answer[0].toInt() == 2 && answer[4].toInt() == 1
+        } catch (e: Exception) {
+            false
+        }
+        if (!answered) node.end.complete("no answer to a lookup")
+    }
 
     override fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String? {
         crash(config, "start")
         val socket = if (namesFd >= 0) ParcelFileDescriptor.adoptFd(namesFd) else null
-        val new = Node(ParcelFileDescriptor.adoptFd(tunFd), socket, instruction(config, "status") ?: STATUS)
+        val new = Node(ParcelFileDescriptor.adoptFd(tunFd), socket, instruction(config, "status") ?: STATUS, config)
         synchronized(this) {
             if (node != null) {
                 new.tun.close()
@@ -119,8 +251,9 @@ private class FakeBok : BokCore {
                 return "a node is already running"
             }
             node = new
-            lastConfig = config
+            lastNode = new
         }
+        new.devices = stored(names) ?: JSONArray()
         val delay = instruction(config, "start-delay")?.trim()?.toLongOrNull() ?: 0
         val stopped = delay > 0 && try {
             new.end.get(delay, TimeUnit.SECONDS)
@@ -135,7 +268,9 @@ private class FakeBok : BokCore {
             finish(new, null)
             return error
         }
+        fetch(new)
         new.started = true
+        instruction(config, "query")?.let { query(new, it.trim()) }
         thread { finish(new, new.end.get().ifEmpty { null }) }
         instruction(config, "end-after")?.split(' ', limit = 2)?.let { (seconds, reason) ->
             thread {
@@ -148,7 +283,7 @@ private class FakeBok : BokCore {
 
     private fun finish(ended: Node, reason: String?) {
         ended.tun.close()
-        ended.socket?.close()
+        synchronized(ended) { ended.socket?.close() }
         synchronized(this) {
             node = null
             lastReason = reason
@@ -175,6 +310,8 @@ private class FakeBok : BokCore {
     }
 
     private companion object {
+        const val PREFIX = "boknames1:"
+
         const val STATUS = """{"state":"running","peers":[
             {"name":"lighthouse","vpn_addrs":["10.20.30.1"],"remote":"203.0.113.10:23817","relays":[],"pending":false,"lighthouse":true},
             {"name":"laptop","vpn_addrs":["10.20.30.2"],"remote":null,"relays":["10.20.30.1"],"pending":false,"lighthouse":false}]}"""

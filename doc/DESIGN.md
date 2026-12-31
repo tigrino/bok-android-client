@@ -246,7 +246,7 @@ class NetworkStore(context: Context) {
   missing or null, `agreed` is null.
 - `pki` puts the texts that are not blank into JSON with the names `ca`, `cert` and `key`, and
   returns null if all are blank. An omitted field is taken from the configuration by the library.
-- Every network is one file, encrypted with AES-256-GCM. The id is authenticated with the content,
+- Every network is one file, encrypted with AES-256-GCM. It is passed to the Keystore in pieces of 32 KiB, because that of Android 8 and 9 fails with more than about 100 KiB at once, or returns a part without an error. The id is authenticated with the content,
   so that a file renamed to another id cannot be read. An id that is not a UUID in lower case is
   never used as a file name: `load` returns `Missing`, `save` fails.
 - The key is in the Android Keystore and cannot be exported. Only `save` creates it, and only if no
@@ -875,7 +875,7 @@ A configuration decides which names it takes over. Import, reply and invitation 
 - the zone: "Names that end in .bok lead into this network". A network has exactly one, and fixed names always lie in it
 - "A name without a dot, such as printer, is looked for in this network first, as printer.bok"
 - all fixed names with their addresses, from `names.hosts` of `check`
-- with `dns`: "Names in example.com are looked up by 10.20.30.5", or "All name lookups go to 10.20.30.5" if `match_domains` is empty
+- with `dns`: "Names in example.com are looked up by 10.20.30.5", or "All name lookups go to 10.20.30.5" if `match_domains` is empty. Both need the check box of section 8.1
 
 A zone other than `bok`, `internal`, `home.arpa` or one below it needs a check box of its own, also for an invitation: "All names in example.com, also those of
 public websites, lead into this network".
@@ -900,7 +900,7 @@ kind 3 says that there is a new list. Other kinds are ignored.
 - **No answer lives longer than 60 seconds.** The library limits it. Android keeps the answers for the VPN and not for the network they come from, so a forged answer of a WLAN would otherwise go along into the
   next network.
 - What the user looks up is never logged, not even the number of queries.
-- Every thread and every callback catches everything. The executor never refuses work. One lock covers writing and closing, because a late callback must not write to a number that belongs to
+- Every thread and every callback catches everything. The executor never refuses work. A lock of its own covers writing and the end of the socket, because a late callback must not write to a number that belongs to
   another file by then. A failure here never ends the connection.
 - If the start is overtaken before `startNames` was called, the app closes both ends.
 

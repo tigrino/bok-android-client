@@ -38,7 +38,11 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
         var task: Runnable? = null
     }
 
+    /** Protects the fields. Nothing that can block happens while it is held. */
     private val lock = Any()
+
+    /** Held while something is written, which can block, and while the socket is closed. It is taken before [lock]. */
+    private val writing = Any()
     private var closed = false
 
     /** In the order of their arrival. */
@@ -102,12 +106,15 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
     }
 
     private fun end() {
-        synchronized(lock) {
-            closed = true
-            try {
-                socket.close()
-            } catch (e: IOException) {
-                // Nothing can be done about it.
+        // The library reads all the time. If it did not, a thread that writes would wait until it closes its end, and this one as well.
+        synchronized(writing) {
+            synchronized(lock) {
+                closed = true
+                try {
+                    socket.close()
+                } catch (e: IOException) {
+                    // Nothing can be done about it.
+                }
             }
         }
         networkChanged()
@@ -178,8 +185,10 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
         synchronized(lock) {
             if (open[asked.number] !== asked) return
             open.remove(asked.number)
+        }
+        synchronized(writing) {
             // After the end, the number of the descriptor can belong to another file.
-            if (!closed) quietly {
+            if (!synchronized(lock) { closed }) quietly {
                 val content = if (answer.size <= MAX_ANSWER) answer else EMPTY
                 val packet = ByteBuffer.allocate(HEADER + content.size).put(ANSWER.toByte()).putInt(asked.number).put(content).array()
                 Os.write(socket.fileDescriptor, packet, 0, packet.size)

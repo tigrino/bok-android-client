@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the installed app of the build type "standin" from outside: as a user of the screens,
-and as an observer of the device. They follow doc/DESIGN.md, sections 5, 6, 8 and 9.
+and as an observer of the device. They follow doc/DESIGN.md, sections 5, 6, 8, 9 and 13.
 
     run.py SERIAL             the usual tests
     run.py SERIAL --all       also the slower and less important ones
@@ -15,6 +15,9 @@ adb is taken from PATH or from $ANDROID_HOME/platform-tools. Every network is en
 import page once. After that the script keeps a copy of the encrypted files and puts it back before
 each test. Invitations are files in Download, which are opened with Android's file chooser and
 deleted at the end. Reading them with the camera is not tested.
+
+The tests of names change the Private DNS of the device and its browsers, and restore them. They need
+a network connection of the device, but no server has to answer.
 """
 
 import argparse
@@ -47,6 +50,35 @@ CONFIG_MARK = "plainconfigmark"
 ALL_TRAFFIC = "All internet traffic of this device goes through this network"
 ALL_NAMES = "All name lookups go to"
 
+# Names of hosts, sections 13.2, 13.5 and 13.6
+ZONE = "Names that end in .%s lead into this network"
+BARE = "A name without a dot, such as printer, is looked for in this network first, as printer.%s"
+PUBLIC = "All names in %s, also those of public websites, lead into this network"
+DNS_DOMAIN = "Names in %s are looked up by %s"
+USE_NAMES = "Use names"
+NOT_AGREED = "This network can use names"
+NO_SERVERS = "This network cannot look up names. Ask your administrator"
+PROVIDER = "dns.google"
+WITH_PROVIDER = "do not work, because this device uses the private DNS provider " + PROVIDER
+FROM_LIGHTHOUSE = "The names come from the lighthouse when you are connected"
+WITHOUT_NAMES = "This network has no names"
+COPY_NAME = "Copy name"
+COPY_ADDRESS = "Copy address"
+BROWSER = "Open in browser"
+OUTDATED = "The network has other settings than when it was connected. Switch it off and on again"
+NO_BROWSER = "No default browser is set. Copy the name instead"
+PROBLEMS = {
+    "expired": "The certificate of this device has expired. Ask your administrator",
+    "address": "This device has no address in your network. Ask your administrator",
+    "replaced": "Another device or a fixed name has taken over the address or the name of this one",
+    "characters": "The name contains characters that are not possible here, so only its address works",
+    "reserved": "This name has a special meaning, so only the address works",
+    "dots": "The ending of this name does not belong to this network, so only the address works",
+    "ambiguous": "Several devices have this name, so only the address works. Ask your administrator",
+    "future": "This device has no usable name, only the address works",
+}
+FINGERPRINT = "ab" * 32
+
 FULL_CHECK = {
     "certificate": {"name": "full-phone", "not_after": "2031-06-15T12:00:00Z"},
     "networks": ["10.20.30.4/24"],
@@ -57,8 +89,14 @@ FULL_CHECK = {
 }
 
 
-def check_line(word, routes, dns=(), mtu=1300):
-    """An instruction for the stand-in, with a result like its default but for these values."""
+def names_of(zone="bok", servers=("10.20.30.1",), search=None, **hosts):
+    """The field "names" of a check. hosts: the first label of a fixed name -> its address."""
+    return {"zones": [zone], "servers": list(servers), "search_domains": list(search or [zone]),
+            "hosts": [{"names": ["%s.%s" % (name, zone)], "addrs": [address]} for name, address in hosts.items()]}
+
+
+def check_line(word, routes, dns=(), mtu=1300, names=None):
+    """An instruction for the stand-in, with a result like its default but for these values. dns: servers, or the whole field."""
     result = {
         "certificate": {"name": "stand-in", "not_after": "2030-01-01T00:00:00Z"},
         "networks": ["10.20.30.3/24"],
@@ -66,7 +104,10 @@ def check_line(word, routes, dns=(), mtu=1300):
         "mtu": mtu,
     }
     if dns:
-        result["dns"] = {"servers": list(dns)}
+        result["dns"] = dns if isinstance(dns, dict) else {"servers": list(dns)}
+    if names:
+        result["names"] = names
+        result["certificate"]["fingerprint"] = FINGERPRINT
     return "#%s %s" % (word, json.dumps(result, separators=(",", ":")))
 
 
@@ -76,6 +117,12 @@ class Net:
         self.lines = ["bok: {}"] + lines
         self.address = address
         self.confirm = confirm
+
+
+def named(name, *lines, confirm=(), dns=(), address="10.20.30.3/24", **names):
+    """A network with names. names: as for names_of, or names=None for a network without."""
+    names = names_of(**names) if "names" not in names else names["names"]
+    return Net(name, [check_line("check", [], dns, names=names).replace("10.20.30.3/24", address), *lines], address, confirm)
 
 
 ALPHA = Net("net-alpha", ["# " + CONFIG_MARK])
@@ -88,6 +135,49 @@ SLOW = Net("net-slow", ["#start-delay %d" % SLOW_SECONDS])
 # The service gets another result than the import.
 OTHER_ROUTES = Net("net-routes", [check_line("recheck", ["198.51.100.0/24"])])
 OTHER_DNS = Net("net-dns", [check_line("recheck", [], ["198.51.100.53"])])
+
+# Networks with names. These servers are inside of the VPN, except the last one.
+DNS = {"servers": ["10.20.30.9"], "search_domains": ["example.com"]}
+LIST = named("net-list", "#hosts-grow lista")
+LIST_TWO = named("net-list-two", "#hosts-grow listb", address="10.20.30.4/24")
+NAMES_DNS = named("net-names-dns", dns=DNS, confirm=(ALL_NAMES,), servers=["10.20.30.5"], search=["bok", "example.com"])
+NO_NAMES_DNS = named("net-no-names", dns=DNS, confirm=(ALL_NAMES,), names=None)
+WITHOUT_SERVERS = named("net-no-servers", servers=[])
+WITHOUT_SERVERS_DNS = named("net-no-servers-dns", dns={"servers": ["203.0.113.53"], "search_domains": ["example.com"]},
+                            confirm=(ALL_NAMES,), servers=[])
+FIXED = named("net-fixed", printer="192.0.2.10")
+PUBLIC_ZONE = named("net-public", confirm=(PUBLIC % "example.org",), zone="example.org")
+INTERNAL = named("net-internal", zone="internal")
+# The service refuses the network from the moment when the test says so.
+TOLD = named("net-told", check_line("recheck-told", ["198.51.100.0/24"], names=names_of()))
+
+
+def device_of(name, address, certificate=None, problem=None):
+    """An entry of a list of names. name is complete, or None."""
+    return {"names": [name] if name else [], "certificate": certificate or name, "addrs": [address], "problem": problem}
+
+
+def hosts_line(*hosts):
+    return "#hosts " + json.dumps(hosts, separators=(",", ":"))
+
+
+def status_line(*peers):
+    """A node with these connections: (name, address, how), how is "direct", "relay" or "pending"."""
+    return "#status " + json.dumps({"state": "running", "peers": [
+        {"name": name, "vpn_addrs": [address], "remote": "203.0.113.20:23817" if how == "direct" else None,
+         "relays": ["10.20.30.1"] if how == "relay" else [], "pending": how == "pending", "lighthouse": name == "lighthouse"}
+        for name, address, how in peers]}, separators=(",", ":"))
+
+
+# Every kind of device in one list.
+SHOWN = named(
+    "net-shown",
+    hosts_line(device_of("nas.bok", "10.20.30.5", "nas"), device_of("tv.bok", "10.20.30.6", "tv"),
+               device_of("off.bok", "10.20.30.7", "off"), device_of("phone.bok", "10.20.30.3", "stand-in"),
+               *(device_of(None, "10.20.30.%d" % (30 + number), "bad-" + problem, problem) for number, problem in enumerate(PROBLEMS))),
+    status_line(("lighthouse", "10.20.30.1", "direct"), ("nas", "10.20.30.5", "direct"), ("tv", "10.20.30.6", "relay"),
+                ("visitor", "10.20.30.77", "direct"), ("camera", "10.20.30.8", "direct")),
+    camera="10.20.30.8")
 
 # Joining a network
 
@@ -316,6 +406,75 @@ class Device:
                 ranges.append((int(found.group(1)), int(found.group(2))))
         return ranges
 
+    # Names
+
+    def index(self, address):
+        """The number of the tun device with this address. A new device has another one, also under the same name."""
+        tun = self.tun(address)
+        return self.shell("cat /sys/class/net/%s/ifindex" % tun) if tun else None
+
+    def watch_tuns(self, seconds):
+        """Collects the numbers of all tun devices in the background. counted() returns them."""
+        command = ("end=$(($(date +%%s) + %d)); while [ $(date +%%s) -lt $end ]; do "
+                   "cat /sys/class/net/tun*/ifindex 2>/dev/null; sleep 0.05; done" % seconds)
+        return subprocess.Popen([self.adb, "-s", self.serial, "shell", command], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def agents(self):
+        """The present networks of Android, one line each. Other lines can be entries of a log."""
+        return [line for line in self.shell("dumpsys connectivity").splitlines() if "NetworkAgentInfo" in line]
+
+    def dns(self, address):
+        """DNS servers and search domains that Android knows for the tun device with this address."""
+        tun = self.tun(address)
+        check(tun, "there is no tun device with " + address)
+        for line in self.agents():
+            found = re.search(r"InterfaceName: %s\b.*?DnsAddresses: \[([^\]]*)\]" % tun, line)
+            if found:
+                domains = re.search(r"\bDomains: (.*?)(?= \w+: |\s*[\]}]|$)", line[found.end():])
+                domains = domains.group(1).replace(",", " ").split() if domains else []
+                servers = [text.lstrip("/") for text in re.split(r"[\s,]+", found.group(1)) if text]
+                return servers, [] if domains == ["null"] else domains
+        raise Fail("dumpsys connectivity does not describe " + tun)
+
+    def private_dns(self, provider, *more):
+        """Sets a fixed provider, or removes it with None. more: further commands directly after it."""
+        if provider:
+            commands = ["settings put global private_dns_specifier " + provider, "settings put global private_dns_mode hostname"]
+        else:
+            commands = ["settings put global private_dns_mode opportunistic"]
+        self.shell("; ".join([*commands, *more]))
+
+    # Browser
+
+    HTTP = "-a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d http://example.com/"
+
+    def default_browser(self):
+        """The package of the default browser, or None. Android names itself if it would ask."""
+        found = re.search(r"^\s*([\w.]+)/\S+$", self.shell("cmd package resolve-activity --brief " + self.HTTP), re.M)
+        return found.group(1) if found and found.group(1) != "android" else None
+
+    def browsers(self):
+        found = re.findall(r"^\s*([\w.]+)/\S+$", self.shell("cmd package query-activities --brief " + self.HTTP), re.M)
+        return sorted(set(found) - {"android"})
+
+    def opened(self, begin):
+        """Addresses that Android opened since then, as (component or package, address)."""
+        log = self.shell("logcat -d -b events -T '%s'" % begin, timeout=60)
+        result = []
+        for line in log.splitlines():
+            found = re.search(r"m_(?:create|new_intent)(?:_activity)?\s*(?:\(\s*\d+\))?:\s*\[(.*)\]", line)
+            if found and "android.intent.action.VIEW" in found.group(1):
+                parts = found.group(1).split(",")
+                result += [(next((p for p in parts if "/" in p and "://" not in p), ""), p) for p in parts if "://" in p]
+        for text in re.findall(r"Intent \{([^}]*)\}", self.shell("dumpsys activity activities")):
+            address = re.search(r"\bdat=(\S+)", text)
+            component = re.search(r"\bcmp=(\S+)", text)
+            # Some versions of Android shorten the address here, but not in the log above.
+            if address and "act=android.intent.action.VIEW" in text and not address.group(1).endswith("..."):
+                result.append((component.group(1) if component else "", address.group(1)))
+        return result
+
     # Notifications
 
     def notifications(self):
@@ -425,6 +584,10 @@ class Node:
     def shows(self, text):
         return text in (self.text, self.description)
 
+    def names(self, name):
+        """True if a text begins with this name of a device. Something else than a longer name may follow."""
+        return any(re.match(r"%s(?![\w.-])" % re.escape(name), t) for t in (self.text, self.description))
+
 
 class Screen:
     def __init__(self, root):
@@ -449,6 +612,10 @@ class Screen:
     def has(self, text):
         return any(text in t for t in self.texts())
 
+    def says(self, text):
+        """Like has, but not in an input field, because a configuration contains most of the texts itself."""
+        return any(text in t for n in self.nodes if not any("EditText" in c.kind for c in n.chain()) for t in (n.text, n.description))
+
     def word(self, word):
         return any(re.search(r"\b%s\b" % word, t) for t in self.texts())
 
@@ -460,6 +627,15 @@ class Screen:
         if not found:
             raise Fail("not on the screen: %s. Texts: %s" % (text, " | ".join(self.texts())[:600]))
         return found[0]
+
+    def row(self, text):
+        """All texts of the entry of a device, which can be tapped, in small letters, or None."""
+        for node in self.nodes:
+            if node.names(text):
+                outer = next((n for n in node.chain() if n.clickable), None)
+                if outer:
+                    return " ".join(t for n in self.nodes if outer in n.chain() for t in (n.text, n.description) if t).lower()
+        return None
 
     def button(self, text):
         """The last node with this text that can be tapped, or None. Titles cannot be tapped."""
@@ -647,7 +823,7 @@ class App:
         self.device.tap(screen.button("Save"))
         self.device.wait_screen(lambda s: s.has(net.name) and s.button(JOIN)
                                 and not s.has(CONFIG), 10, "the new network is on the home screen")
-        new = [f for f in self.files() - before if re.search(r"[0-9a-f]{8}-[0-9a-f-]{27}", f)]
+        new = [f for f in self.files() - before if file_id(f) and not in_names(f)]
         check(len(new) == 1, "the import created %d network files" % len(new))
         self.stored[net.name] = new[0]
         self.keep()
@@ -691,7 +867,12 @@ class App:
 
     def ids(self):
         """Files of networks and requests."""
-        return {f for f in self.files() if file_id(f)}
+        return {f for f in self.files() if file_id(f) and not in_names(f)}
+
+    def lists(self, net=None):
+        """Files with lists of names, section 13.4: all, or those of a network."""
+        wanted = file_id(self.stored[net.name]) if net else ""
+        return {f for f in self.files() if in_names(f) and wanted in os.path.basename(f)}
 
     def digest(self, file):
         return self.device.as_app("md5sum " + shlex.quote(file))
@@ -935,6 +1116,56 @@ class App:
         return self.device.shell("grep -rlF %s %s 2>/dev/null"
                                  % (" ".join("-e " + shlex.quote(m) for m in marks), places))
 
+    # Names of hosts
+
+    def with_old(self, *nets):
+        """Like with_networks, but all of them were stored by version 1.0.0, without an agreement about names."""
+        self.with_networks(*nets)
+        self.stop()
+        for net in nets:
+            answer = self.device.shell("am broadcast --include-stopped-packages -n %s/.OldNetwork --es id %s"
+                                       % (APP, file_id(self.stored[net.name])))
+            check('data="changed"' in answer, "the stand-in could not change %s: %s" % (net.name, answer[-200:]))
+        self.stop()
+        return self.open()
+
+    def wait_list(self, net, seconds=15):
+        """A list is written at most once in 10 seconds."""
+        wait_until(lambda: self.lists(net), seconds, "the list of %s is stored" % net.name)
+
+    def store_list(self, net, screen=None):
+        """Connects the network until its list is stored, and ends the connection."""
+        self.connect(net, screen)
+        self.wait_list(net)
+        self.switch(net, False)
+        self.wait_no_tun()
+        return self.device.screen()
+
+    def tap_device(self, name):
+        """Opens the choice for a device, on the page of its network."""
+        screen = self.seek(lambda s: s.row(name), "the device %s on the page" % name)
+        self.device.tap(next(n for n in screen.nodes if n.names(name) and any(c.clickable for c in n.chain())))
+        return self.device.wait_screen(lambda s: s.button(COPY_ADDRESS), 5, "the choice for the device " + name)
+
+    def not_in_browser(self, name, text):
+        """The browser is not offered for this device, and this is the reason. Closes the choice again."""
+        self.tap_device(name)
+        screen = self.device.wait_screen(lambda s: any(text.lower() in t.lower() for t in s.texts()), 6, "%s: %s" % (name, text))
+        check(not screen.usable(BROWSER), "%s can be opened in the browser in spite of: %s" % (name, text))
+        self.device.shell("input keyevent KEYCODE_BACK")
+        self.device.wait_screen(lambda s: not s.button(COPY_ADDRESS), 5, "the choice is closed")
+
+    def set_outside(self, label, outside):
+        """Leaves an app out of the VPN or takes it back, from the page of a network and back to it."""
+        self.press("Apps outside the VPN")
+        screen = self.seek(lambda s: any(n.shows(label) for n in s.nodes) and any(n.checkable for n in s.nodes), "the app " + label)
+        box = screen.toggle(label)
+        check(box.checked != outside, "%s is already %s the VPN" % (label, "outside" if outside else "in"))
+        self.device.tap(box)
+        time.sleep(1)
+        self.press("Back")
+        self.seek(lambda s: s.button("Apps outside the VPN"), "the page of the network")
+
     # Connection
 
     def switch(self, net, on, screen=None):
@@ -982,6 +1213,11 @@ class App:
         return self.device.wait_screen(lambda s: s.button("Delete") and s.button("Apps outside the VPN"), 6,
                                        "the page of the network")
 
+    def open_devices(self, net):
+        """Like open_page, for a page whose buttons can be below a long list of devices."""
+        self.device.tap(self.home().label(net.name))
+        return self.device.wait_screen(lambda s: s.button("Back") and not on_home(s) and s.has(net.name), 10, "the page of the network")
+
     def back(self, screen):
         self.device.tap(screen.button("Back"))
         return self.leave()
@@ -1013,6 +1249,11 @@ def only_field(screen):
     fields = [n for n in screen.nodes if "EditText" in n.kind]
     check(len(fields) == 1, "there are %d input fields instead of one" % len(fields))
     return fields[0]
+
+
+def in_names(path):
+    """True for the file of a list of names."""
+    return "/names/" in path
 
 
 def file_id(path):
@@ -1570,7 +1811,12 @@ def test_join(app):
     device = app.device
     screen = app.open_join(app.with_networks())
     model = device.shell("getprop ro.product.model")
-    check(screen.field(DEVICE_NAME).text == model, "the model %s is not suggested as name" % model)
+    # Section 13.5: small letters, and hyphens in place of everything except letters and digits.
+    name = re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-")
+    check(name and not name.isdigit() and len(name) < 64, "the model %s is not suited for this test" % model)
+    suggested = screen.field(DEVICE_NAME).text
+    check(re.sub("-+", "-", suggested) == name, "%s is suggested as name for the model %s" % (suggested, model))
+    check(screen.has("letters, digits and hyphens"), "there is no hint about the characters of a name")
     before = app.ids()
     app.create_request("phone-one")
     new = app.ids() - before
@@ -2638,6 +2884,860 @@ def test_invite_screenshots(app):
     wait_until(lambda: not device.picture_is_blank(), 4, "the home screen can be photographed again")
 
 
+# Names of hosts. Networks without a word about names are those of the tests above.
+
+
+def import_result(app, *lines, first=False):
+    """Checks this configuration on the import page, and returns the page with the result."""
+    if first:
+        app.open_import(app.with_networks())
+        app.fill({NAME: ["net-page"], CONFIG: ["bok: {}", *lines], KEYS: [KEY]})
+    else:
+        app.fill({CONFIG: ["bok: {}", *lines]})
+    app.tap_check()
+    return app.device.wait_screen(lambda s: s.has("lead into this network"), 10, "the result of the check, with the names")
+
+
+def requires(app, text, button):
+    """A statement has a check box of its own, and the button needs it. Confirms it."""
+    screen = app.see(text)
+    check(any(n.checkable for n in screen.nodes), "there is no check box for: " + text)
+    check(not screen.toggle(text).checked, "already confirmed: " + text)
+    check(not screen.usable(button), "%s can be used without: %s" % (button, text))
+    app.device.tap(screen.toggle(text))
+    return app.seek(lambda s: s.usable(button), "%s after the confirmation" % button)
+
+
+def test_names_import(app):
+    """13.2: the import shows zone, bare names, fixed names, DNS. A public zone has a check box, which a change clears."""
+    device = app.device
+    dns = {"servers": ["10.20.30.9"], "match_domains": ["example.com"]}
+    import_result(app, check_line("check", [], dns, names=names_of(printer="192.0.2.10", camera="10.20.30.91")), first=True)
+    screen = app.see(ZONE % "bok", BARE % "bok", DNS_DOMAIN % ("example.com", "10.20.30.9"))
+    for text in ("printer.bok", "192.0.2.10", "camera.bok", "10.20.30.91"):
+        app.seek(lambda s: s.says(text), "the fixed names with " + text)
+    check(not screen.has(ALL_NAMES) and not screen.has(PUBLIC % "bok"), "the page claims too much: " + " | ".join(screen.texts())[:600])
+
+    line = check_line("check", [], names=names_of())
+    screen = import_result(app, line)
+    check(screen.has(ZONE % "bok") and screen.usable("Save"), "a network with the zone bok cannot be saved")
+    check(not any(n.checkable for n in screen.nodes), "there is a check box for the zone bok")
+
+    import_result(app, check_line("check", [], names=names_of("example.org")))
+    app.see(ZONE % "example.org", BARE % "example.org")
+    screen = requires(app, PUBLIC % "example.org", "Save")
+    device.tap(screen.field(NAME))
+    device.shell("input text x")
+    device.wait_screen(lambda s: not s.usable("Save") and not s.has(PUBLIC % "example.org"), 5,
+                       "a change of the input discards the result")
+    app.tap_check()
+    requires(app, PUBLIC % "example.org", "Save")
+
+
+def test_names_connect(app):
+    """13.1: with lookups on, Android gets exactly the servers and search domains of names, not those of dns."""
+    device = app.device
+    app.connect(NAMES_DNS, app.with_networks(NAMES_DNS))
+    found = device.dns(NAMES_DNS.address)
+    check(found == (["10.20.30.5"], ["bok", "example.com"]), "servers and domains: %s, %s" % found)
+    screen = device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+    for text in (NOT_AGREED, NO_SERVERS, WITH_PROVIDER):
+        check(not screen.has(text), "the home screen claims: " + text)
+
+
+def test_names_without_servers(app):
+    """13.1, 13.6: without servers in names those of dns are used, and home screen and page say that names do not work."""
+    device = app.device
+    app.connect(WITHOUT_SERVERS_DNS, app.with_networks(WITHOUT_SERVERS_DNS))
+    found = device.dns(WITHOUT_SERVERS_DNS.address)
+    check(found == (["203.0.113.53"], ["example.com"]), "servers and domains: %s, %s" % found)
+    device.wait_screen(lambda s: s.word("Connected") and s.has(NO_SERVERS), 8, "Connected, and the reason on the home screen")
+    app.open_devices(WITHOUT_SERVERS_DNS)
+    app.see(NO_SERVERS)
+
+
+def test_names_old(app):
+    """13.2: a network of 1.0.0 gets lookups without a question only with the zone bok and without fixed names and dns."""
+    device = app.device
+    app.connect(LIST, app.with_old(LIST, NAMES_DNS))
+    found = device.dns(LIST.address)
+    check(found == (["10.20.30.1"], ["bok"]), "servers and domains with the zone bok alone: %s, %s" % found)
+    screen = device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+    check(not screen.has(NOT_AGREED), "the home screen asks for an agreement")
+    app.open_devices(LIST)
+    time.sleep(2)
+    check(not device.screen().button(USE_NAMES), "the page offers " + USE_NAMES)
+    app.switch(LIST, False, app.leave())
+    app.wait_no_tun()
+    app.connect(NAMES_DNS)
+    found = device.dns(NAMES_DNS.address)
+    check(found == (DNS["servers"], DNS["search_domains"]), "servers and domains with dns: %s, %s" % found)
+    device.wait_screen(lambda s: s.word("Connected") and s.has(NOT_AGREED), 8, "Connected, and the offer on the home screen")
+
+
+def test_use_names(app):
+    """13.2: Use names shows the same statements. Cancel changes nothing, the agreement connects a connected network again."""
+    device, address = app.device, PUBLIC_ZONE.address
+    app.connect(PUBLIC_ZONE, app.with_old(PUBLIC_ZONE))
+    check(device.dns(address) == ([], []), "servers and domains without an agreement: %s, %s" % device.dns(address))
+    device.wait_screen(lambda s: s.word("Connected") and s.has(NOT_AGREED), 8, "Connected, and the offer on the home screen")
+    file, index = app.stored[PUBLIC_ZONE.name], device.index(address)
+    digest = app.digest(file)
+
+    def ask():
+        app.press(USE_NAMES)
+        device.wait_screen(lambda s: s.button("Cancel"), 10, "the statements about names, with Cancel")
+        app.see(ZONE % "example.org", BARE % "example.org")
+
+    app.open_devices(PUBLIC_ZONE)
+    app.see(NOT_AGREED)
+    ask()
+    app.press("Cancel")
+    stays(lambda: device.index(address) == index and app.digest(file) == digest, 4, "Cancel has changed something")
+    check(device.dns(address) == ([], []), "lookups are on after Cancel")
+    ask()
+    requires(app, PUBLIC % "example.org", USE_NAMES)
+    check(app.digest(file) == digest, "the agreement was stored before the answer")
+    app.press(USE_NAMES)
+    wait_until(lambda: device.index(address) not in (None, index), 15, "the network connects again")
+    wait_until(lambda: len(device.tuns()) == 1, 6, "the old tun device is gone")
+    found = device.dns(address)
+    check(found == (["10.20.30.1"], ["example.org"]), "servers and domains after the agreement: %s, %s" % found)
+    check(app.digest(file) != digest, "the agreement was not stored")
+    device.wait_screen(lambda s: not s.button(USE_NAMES) and not s.has(NOT_AGREED), 8, "the offer has gone from the page")
+    screen = app.leave()
+    check(not screen.has(NOT_AGREED), "the offer is still on the home screen")
+
+
+# Fixed provider for Private DNS
+
+
+class PrivateDns:
+    """Takes back every change of the provider at the end, and what the test tells the stand-in."""
+
+    def __init__(self, device):
+        self.device = device
+
+    def __enter__(self):
+        if int(self.device.shell("getprop ro.build.version.sdk")) < 28:
+            raise Skip("this version of Android has no Private DNS")
+        if not re.search(r"Active default network: \d+", self.device.shell("dumpsys connectivity")):
+            raise Skip("the device has no network connection")
+        self.set(None)
+        return self
+
+    def __exit__(self, *_):
+        self.tell(False)
+        self.device.private_dns(None)
+
+    def set(self, provider):
+        self.device.private_dns(provider)
+        name = "PrivateDnsServerName: " + PROVIDER
+        wait_until(lambda: any(name in line for line in self.device.agents()) == bool(provider), 10,
+                   "Android uses the setting for Private DNS")
+
+    def tell(self, refuse):
+        self.device.shell("setprop debug.bok.standin %d" % refuse)
+
+
+def numbers(watch, seconds):
+    """What watch_tuns has seen."""
+    try:
+        return set(watch.communicate(timeout=seconds)[0].split())
+    except subprocess.TimeoutExpired:
+        raise Fail("the observation of the tun devices did not end") from None
+    finally:
+        watch.kill()
+
+
+def test_private_dns_before(app):
+    """13.1, 13.6: with a fixed provider the VPN sets neither servers nor search domains. It is connected, and the reason is shown."""
+    device = app.device
+    screen = app.with_networks(NAMES_DNS, NO_NAMES_DNS)
+    with PrivateDns(device) as private:
+        private.set(PROVIDER)
+        for net in (NAMES_DNS, NO_NAMES_DNS):
+            app.connect(net, screen)
+            found = device.dns(net.address)
+            check(found == ([], []), "%s: servers and domains: %s, %s" % (net.name, *found))
+            index = device.index(net.address)
+            screen = device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+            if net is NAMES_DNS:
+                check(screen.has(WITH_PROVIDER), "the home screen does not name the provider")
+            app.open_devices(net)
+            if net is NAMES_DNS:
+                app.see(WITH_PROVIDER, "Addresses work", "set Private DNS to Automatic")
+            else:
+                time.sleep(2)
+            check(not device.screen().has(ALL_NAMES), net.name + ": the page claims: " + ALL_NAMES)
+            stays(lambda: device.index(net.address) == index, 4, net.name + " connects again without a change")
+            app.switch(net, False, app.leave())
+            app.wait_no_tun()
+            screen = device.screen()
+
+
+def test_private_dns_changes(app):
+    """13.1: a provider that appears or goes while connected leads to one new connection each."""
+    device, address = app.device, LIST.address
+    screen = app.with_networks(LIST)
+    with PrivateDns(device) as private:
+        app.connect(LIST, screen)
+        device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+        watch = device.watch_tuns(45)
+        try:
+            for provider, wanted in ((PROVIDER, ([], [])), (None, (["10.20.30.1"], ["bok"]))):
+                index = device.index(address)
+                private.set(provider)
+                wait_until(lambda: device.index(address) not in (None, index) and len(device.tuns()) == 1, 12, "a new connection")
+                found = device.dns(address)
+                check(found == wanted, "servers and domains with the provider %s: %s, %s" % (provider, *found))
+                new = device.index(address)
+                stays(lambda: device.index(address) == new, 6, "the network connects once more")
+                screen = device.wait_screen(lambda s: s.word("Connected") and s.has(WITH_PROVIDER) == bool(provider), 8,
+                                            "Connected, and the provider %s on the home screen" % ("named" if provider else "not named"))
+                check(not screen.button("Dismiss"), "there is an error on the home screen")
+        except Fail:
+            watch.kill()
+            raise
+        found = numbers(watch, 60)
+        check(len(found) == 3, "%d tun devices instead of three" % len(found))
+
+
+def test_private_dns_flip(app):
+    """13.1: a value that lasts less than two seconds has no effect, neither a provider nor its absence."""
+    device, address = app.device, LIST.address
+    screen = app.with_networks(LIST)
+    with PrivateDns(device) as private:
+        for provider in (None, PROVIDER):
+            private.set(provider)
+            app.connect(LIST, screen)
+            time.sleep(4)  # Also compared directly after the start.
+            index = device.index(address)
+            watch = device.watch_tuns(12)
+            begin = int(device.shell("date +%s%N")) // 1000000
+            if provider:
+                device.private_dns(None, "sleep 0.5", "settings put global private_dns_mode hostname")
+            else:
+                device.private_dns(PROVIDER, "sleep 0.5", "settings put global private_dns_mode opportunistic")
+            lasted = int(device.shell("date +%s%N")) // 1000000 - begin
+            found = numbers(watch, 30)
+            if lasted > 1800:
+                raise Skip("the device is too slow, the change lasted %d ms" % lasted)
+            check(len(found) == 1 and device.index(address) == index, "a short change has led to a new connection")
+            app.switch(LIST, False)
+            app.wait_no_tun()
+            screen = device.screen()
+
+
+def test_private_dns_refused(app):
+    """13.1: if the new connection is refused, the old node goes on, once. An error is stored only if a provider has appeared."""
+    device, address = app.device, TOLD.address
+    screen = app.with_networks(TOLD)
+
+    def goes_on(index, seconds):
+        stays(lambda: device.index(address) == index, seconds, "the old node has not gone on")
+
+    with PrivateDns(device) as private:
+        app.connect(TOLD, screen)
+        device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+        index, pid = device.index(address), device.pid(VPN)
+        private.tell(True)
+        private.set(PROVIDER)
+        device.wait_screen(lambda s: s.button("Dismiss") and s.toggle(TOLD.name).checked, 15, "a reason, and the network is still on")
+        app.open_devices(TOLD)
+        app.see("No names can be looked up")
+        # From now on it would be accepted, but there is no further attempt.
+        private.tell(False)
+        goes_on(index, 8)
+        check(device.pid(VPN) == pid and app.wish(), "the VPN process has changed, or there is no wish")
+        screen = app.leave()
+        device.tap(screen.button("Dismiss"))
+        screen = device.wait_screen(lambda s: not s.button("Dismiss"), 5, "the reason is dismissed")
+        app.switch(TOLD, False, screen)
+        app.wait_no_tun()
+
+        app.connect(TOLD)
+        check(device.dns(address) == ([], []), "the network has DNS servers in spite of the provider")
+        index = device.index(address)
+        time.sleep(2)
+        errors = [record for lasting, record in device.notifications() if not lasting]
+        private.tell(True)
+        private.set(None)
+        goes_on(index, 8)
+        screen = device.screen()
+        check(not screen.button("Dismiss") and screen.toggle(TOLD.name).checked, "there is an error although the provider has gone")
+        now = [record for lasting, record in device.notifications() if not lasting]
+        check(len(now) <= len(errors), "there is a notification about an error")
+        private.tell(False)
+        goes_on(index, 6)
+
+
+def test_private_dns_waiting(app):
+    """13.1: during the waiting time after a crash a new provider has no effect of its own. The start that follows uses it."""
+    device = app.device
+    screen = app.with_networks(LIST)
+    with PrivateDns(device) as private:
+        app.connect(LIST, screen)
+        crash_repeatedly(app, 4)  # The next start comes after 30 seconds.
+        private.set(PROVIDER)
+        stays(lambda: not device.tuns(), 6, "the change has ended the waiting time")
+        wait_until(lambda: device.tun(LIST.address), 40, "the tun device after the waiting time")
+        index = device.index(LIST.address)
+        check(device.dns(LIST.address) == ([], []), "the start has not used the new provider")
+        stays(lambda: device.index(LIST.address) == index, 6, "the network connects once more")
+
+
+# List of the devices
+
+
+def test_names_list(app):
+    """13.4, 13.5: the list is stored while connected, shown without a connection, and passed to the next node."""
+    device = app.device
+    app.with_networks(LIST)
+    app.open_devices(LIST)
+    app.see(FROM_LIGHTHOUSE)
+    app.store_list(LIST, app.leave())
+    # Nothing comes from the memory of a process.
+    app.stop()
+    app.open()
+    app.open_devices(LIST)
+    screen = app.see("lista1.bok", "10.20.30.101")
+    check(not screen.has(FROM_LIGHTHOUSE) and not screen.has("lista2.bok"), "the page does not show the stored list")
+    # The stand-in adds a device to the list that it was started with.
+    app.connect(LIST, app.leave())
+    device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+    app.open_devices(LIST)
+    app.see("lista1.bok", "lista2.bok", "10.20.30.102")
+
+
+def test_names_page(app):
+    """13.5: name, address and way to each device, this device, fixed names, devices that are not in the list, and each problem."""
+    app.connect(SHOWN, app.with_networks(SHOWN))
+    app.wait_list(SHOWN)
+    app.open_devices(SHOWN)
+
+    def row(name):
+        return app.seek(lambda s: s.row(name), "the device %s on the page" % name).row(name)
+
+    app.seek(lambda s: "direct" in (s.row("nas.bok") or ""), "nas.bok with its connection")
+    for name, address, wanted in (("nas.bok", "10.20.30.5", "direct"), ("tv.bok", "10.20.30.6", "relay"),
+                                  ("visitor", "10.20.30.77", "direct"), ("phone.bok", "10.20.30.3", "this device"),
+                                  ("off.bok", "10.20.30.7", ""), ("camera.bok", "10.20.30.8", "")):
+        text = row(name)
+        check(address in text and wanted in text, "%s without %s or %s: %s" % (name, address, wanted, text))
+        for other in {"direct", "relay", "this device"} - {wanted}:
+            check(other not in text, "%s: the page claims %s: %s" % (name, other, text))
+    # Nothing is said about a connection to a fixed name, so the connected device has an entry of its own.
+    check("direct" in row("camera"), "the device behind a fixed name is missing")
+    for problem, sentence in PROBLEMS.items():
+        text = row("bad-" + problem)
+        check(sentence.lower() in text, "%s: %s" % (problem, text))
+
+
+def test_names_two(app):
+    """13.4: each network keeps its own list, also if one replaces the other while connected."""
+    app.connect(LIST, app.with_networks(LIST, LIST_TWO))
+    app.wait_list(LIST)
+    app.connect(LIST_TWO)
+    app.wait_list(LIST_TWO)
+    app.connect(LIST)
+    time.sleep(2)
+    app.switch(LIST, False)
+    app.wait_no_tun()
+    check(len(app.lists()) == 2, "files with lists: %s" % sorted(app.lists()))
+    for net, own, other in ((LIST, "lista", "listb"), (LIST_TWO, "listb", "lista")):
+        app.open_devices(net)
+        screen = app.see(own + "1.bok")
+        time.sleep(1)
+        check(not screen.has(other) and not app.device.screen().has(other), "%s shows the list of the other network" % net.name)
+        app.leave()
+
+
+def test_names_crash(app):
+    """6, 13.4: after a crash the network has the same DNS servers, and its node gets the stored list."""
+    device = app.device
+    app.connect(LIST, app.with_networks(LIST))
+    before = device.dns(LIST.address)
+    app.wait_list(LIST)
+    app.wait_guarded()
+    app.wait_other_vpn_process(app.crash())
+    wait_until(lambda: device.tun(LIST.address), 8, "the tun device is back")
+    found = device.dns(LIST.address)
+    check(found == before and found[0], "servers and domains after the crash: %s, %s" % found)
+    device.wait_screen(lambda s: s.word("Connected"), 8, "Connected again")
+    app.open_devices(LIST)
+    app.see("lista1.bok", "lista2.bok")
+
+
+def test_names_secrets(app):
+    """10, 13.3, 13.4: neither fixed names, lists nor lookups are in the log or in readable files."""
+    device = app.device
+    screen = app.with_networks()
+    marks = ["fixedmark", "listmark", "lookupmark", "boknames1:"]
+    lines = (check_line("check", [], names=names_of(fixedmark="192.0.2.10")), hosts_line(device_of("listmark.bok", "10.20.30.5")),
+             "#query lookupmark.example.com")
+    name = app.put_file(invitation(*lines, network=INVITED.name))
+    begin = device.shell("date '+%m-%d %H:%M:%S.000'")
+
+    def look(moment):
+        found = app.places_of(marks)
+        check(not found, "%s, there is plain text in: %s" % (moment, found))
+        log = device.shell("logcat -d -b all -T '%s'" % begin, timeout=60)
+        check(log, "logcat cannot be read")
+        for mark in marks:
+            found = [line for line in log.splitlines() if mark in line]
+            check(not found, "%s, %s is in logcat: %s" % (moment, mark, found[0][:200] if found else ""))
+
+    before = app.ids()
+    app.open_scan(screen)
+    app.pick(name)
+    app.type_password(PASSWORD)
+    app.result_page()
+    app.see("fixedmark.bok")
+    app.press("Join")
+    wait_until(lambda: device.tun(JOINED.address), 15, "the tun device of the new network")
+    joined = Net(INVITED.name, [])
+    app.stored[joined.name] = (app.ids() - before).pop()
+    try:
+        app.wait_list(joined)
+        app.leave()
+        app.open_devices(joined)
+        app.see("fixedmark.bok", "listmark.bok")
+        # The stand-in ends the connection if the lookup has no answer.
+        stays(lambda: device.tun(JOINED.address), 13, "the node has ended, perhaps without an answer to its lookup")
+        look("while connected")
+        app.wait_guarded()
+        app.wait_other_vpn_process(app.crash())
+        wait_until(lambda: device.tun(JOINED.address), 8, "the tun device is back")
+        look("after a crash")
+        app.switch(joined, False, app.leave())
+        app.wait_no_tun()
+        look("after the end")
+    finally:
+        del app.stored[joined.name]  # It is not in the copy of the files.
+
+
+def test_names_refused(app):
+    """5.1, 13.2: if a start finds another fixed name than the one that was agreed to, the network is refused."""
+    other = check_line("recheck", [], names=names_of(printer="192.0.2.66"))
+    refuse_other_result(app, named("net-other-fixed", other, printer="192.0.2.10"))
+
+
+# Joining with names
+
+
+def test_names_reply(app):
+    """9.4, 13.2: a reply shows the names as well, and a public zone needs its check box."""
+    device = app.device
+    app.open_join(app.with_networks())
+    before = app.ids()
+    app.create_request()
+    app.type_code(CODE)
+    app.open_reply(reply(check_line("check", [], names=names_of("example.org", printer="192.0.2.10")), network=SENT_NAME))
+    app.see(ZONE % "example.org", BARE % "example.org", "printer.example.org", "192.0.2.10")
+    requires(app, PUBLIC % "example.org", "Save")
+    app.store()
+    check(len(app.ids() - before) == 1, "the network was not stored")
+    app.press("Switch on")
+    wait_until(lambda: device.tun(JOINED.address), 15, "the tun device of the new network")
+    found = device.dns(JOINED.address)
+    check(found == (["10.20.30.1"], ["example.org"]), "servers and domains: %s, %s" % found)
+
+
+def test_names_invite(app):
+    """9.7, 13.2: an invitation shows the names. Only a public zone needs a check box."""
+    device = app.device
+    app.invited(app.with_networks(), invitation(check_line("check", [], names=names_of(printer="192.0.2.10")), network=INVITED.name))
+    app.see(ZONE % "bok", BARE % "bok", "printer.bok", "192.0.2.10")
+    screen = app.seek(lambda s: s.usable("Join"), "Join without a check box")
+    check(not any(n.checkable for n in screen.nodes), "there is a check box for the zone bok")
+    app.invited(app.leave(), invitation(check_line("check", [], names=names_of("example.org")), network=INVITED.name))
+    app.see(ZONE % "example.org", BARE % "example.org")
+    requires(app, PUBLIC % "example.org", "Join")
+    app.press("Join")
+    wait_until(lambda: device.tun(JOINED.address), 15, "the tun device of the new network")
+    found = device.dns(JOINED.address)
+    check(found == (["10.20.30.1"], ["example.org"]), "servers and domains: %s, %s" % found)
+
+
+# Choice for a device
+
+
+def test_device_copy(app):
+    """13.5: Copy name and Copy address, also without a connection."""
+    device = app.device
+    app.store_list(LIST, app.with_networks(LIST))
+    for button, wanted in ((COPY_NAME, "lista1.bok"), (COPY_ADDRESS, "10.20.30.101")):
+        app.open_devices(LIST)
+        app.tap_device("lista1.bok")
+        app.press(button)
+        wait_clipboard_window(device)
+        if device.screen().button(COPY_ADDRESS):
+            device.shell("input keyevent KEYCODE_BACK")
+        screen = app.open_import(app.leave())
+        device.tap(screen.field(NAME))
+        app.hide_keyboard()
+        device.shell("input keyevent 279")  # Paste
+        device.wait_screen(lambda s: s.field(NAME).text == wanted, 6, "%s has copied %s" % (button, wanted))
+        app.leave()
+
+
+def need_browser(device):
+    browser = device.default_browser()
+    if not browser:
+        raise Skip("the device has no default browser")
+    return browser
+
+
+class NoBrowser:
+    """Switches all browsers off, and on again at the end."""
+
+    ROLE = "android.app.role.BROWSER"
+
+    def __init__(self, device):
+        self.device = device
+        self.default = None
+        self.off = []
+
+    def __enter__(self):
+        self.default = self.device.default_browser()
+        try:
+            for package in self.device.browsers():
+                self.off.append(package)
+                self.device.shell("pm disable-user --user 0 " + package)
+            if self.device.browsers():
+                raise Skip("the browsers of this device cannot be switched off")
+        except (Fail, Skip):
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        for package in self.off:
+            self.device.shell("pm enable --user 0 " + package)
+        if self.default and self.device.default_browser() != self.default:
+            self.device.shell("cmd role add-role-holder %s %s" % (self.ROLE, self.default))
+
+
+def test_browser(app):
+    """13.5: Open in browser gives exactly http://NAME/ to the default browser, and only while this network is connected."""
+    device = app.device
+    browser = need_browser(device)
+    screen = app.store_list(LIST, app.with_networks(LIST, LIST_TWO))
+    app.open_devices(LIST)
+    app.not_in_browser("lista1.bok", "connect first")
+    app.connect(LIST_TWO, app.leave())
+    device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+    app.open_devices(LIST)
+    app.not_in_browser("lista1.bok", "connect first")
+    app.connect(LIST, app.leave())
+    device.wait_screen(lambda s: s.word("Connected") and s.toggle(LIST.name).checked, 8, "Connected on the home screen")
+    app.open_devices(LIST)
+    app.tap_device("lista1.bok")
+    device.shell("am force-stop " + browser)
+    begin = device.shell("date '+%m-%d %H:%M:%S.000'")
+    try:
+        app.press(BROWSER)
+        found = wait_until(lambda: device.opened(begin), 10, "Android opens an address")
+        check({address for _, address in found} == {"http://lista1.bok/"}, "opened: %s" % found)
+        check(all(to.startswith(browser + "/") for to, _ in found if to), "opened with another app than %s: %s" % (browser, found))
+    finally:
+        device.shell("am force-stop " + browser)
+
+
+def test_browser_conditions(app):
+    """13.5: the first condition that is missing is named: connection, lookups, name, browser."""
+    device = app.device
+    need_browser(device)
+    screen = app.store_list(SHOWN, app.with_networks(SHOWN))
+    with NoBrowser(device), PrivateDns(device) as private:
+        app.open_devices(SHOWN)
+        app.not_in_browser("bad-dots", "connect first")
+        private.set(PROVIDER)
+        app.connect(SHOWN, app.leave())
+        device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+        app.open_devices(SHOWN)
+        app.not_in_browser("bad-dots", WITH_PROVIDER)
+        app.not_in_browser("nas.bok", WITH_PROVIDER)
+        index = device.index(SHOWN.address)
+        private.set(None)
+        wait_until(lambda: device.index(SHOWN.address) not in (None, index), 12, "a new connection without the provider")
+        app.leave()
+        device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+        app.open_devices(SHOWN)
+        app.not_in_browser("bad-dots", PROBLEMS["dots"])
+        app.not_in_browser("nas.bok", NO_BROWSER)
+        app.not_in_browser("camera.bok", NO_BROWSER)
+    # The condition is tested at the moment of the tap.
+    wait_until(device.default_browser, 10, "the default browser is back")
+    app.tap_device("nas.bok")
+    check(device.screen().usable(BROWSER), "the browser is not offered although all conditions are met")
+
+
+# The following tests run only with --all or by name.
+
+
+def test_names_import_zones(app):
+    """13.2: internal, home.arpa and zones below it need no check box, all others do. With dns, "all lookups" must be confirmed as well."""
+    first = True
+    for zone, public in (("internal", False), ("home.arpa", False), ("lan.home.arpa", False), ("lan", True), ("nas.bok", True)):
+        screen = import_result(app, check_line("check", [], names=names_of(zone)), first=first)
+        first = False
+        app.see(ZONE % zone, BARE % zone)
+        if public:
+            requires(app, PUBLIC % zone, "Save")
+        else:
+            check(not any(n.checkable for n in screen.nodes) and not screen.has(PUBLIC % zone), "there is a check box for the zone " + zone)
+            check(screen.usable("Save"), "a network with the zone %s cannot be saved" % zone)
+    import_result(app, NAMES_DNS.lines[1])
+    screen = app.see(ZONE % "bok", ALL_NAMES)
+    check(any("10.20.30.9" in t for t in screen.texts() if ALL_NAMES in t), "the statement about names does not contain the server")
+    requires(app, ALL_NAMES, "Save")
+
+
+def test_names_without_dns(app):
+    """13.1, 13.5: neither names without servers nor a network without names gives Android a server that dns does not contain."""
+    device = app.device
+    screen = app.with_networks(WITHOUT_SERVERS, NO_NAMES_DNS)
+    app.connect(WITHOUT_SERVERS, screen)
+    check(device.dns(WITHOUT_SERVERS.address) == ([], []), "servers and domains without any: %s, %s" % device.dns(WITHOUT_SERVERS.address))
+    app.switch(WITHOUT_SERVERS, False)
+    app.wait_no_tun()
+    app.connect(NO_NAMES_DNS)
+    found = device.dns(NO_NAMES_DNS.address)
+    check(found == (DNS["servers"], DNS["search_domains"]), "servers and domains without names: %s, %s" % found)
+    app.open_devices(NO_NAMES_DNS)
+    app.see(WITHOUT_NAMES)
+
+
+def test_names_old_others(app):
+    """13.2: a network of 1.0.0 with another zone or with fixed names is not changed, and its page offers Use names."""
+    device = app.device
+    screen = app.with_old(INTERNAL, FIXED)
+    for net in (INTERNAL, FIXED):
+        app.connect(net, screen)
+        found = device.dns(net.address)
+        check(found == ([], []), "%s: servers and domains: %s, %s" % (net.name, *found))
+        app.open_devices(net)
+        app.seek(lambda s: s.button(USE_NAMES), "%s: the page offers %s" % (net.name, USE_NAMES))
+        app.switch(net, False, app.leave())
+        app.wait_no_tun()
+        screen = device.screen()
+
+
+def test_use_names_off(app):
+    """13.2: an agreement does not connect a network that is off. The next connection has lookups."""
+    device = app.device
+    app.with_old(FIXED)
+    app.open_devices(FIXED)
+    app.press(USE_NAMES)
+    device.wait_screen(lambda s: s.button("Cancel"), 10, "the statements about names, with Cancel")
+    app.see(ZONE % "bok", "printer.bok", "192.0.2.10")
+    app.press(USE_NAMES)
+    device.wait_screen(lambda s: not s.button("Cancel") and not s.button(USE_NAMES), 8, "the offer has gone")
+    stays(lambda: not device.tuns() and not app.wish(), 4, "the agreement has connected the network")
+    app.connect(FIXED, app.leave())
+    found = device.dns(FIXED.address)
+    check(found == (["10.20.30.1"], ["bok"]), "servers and domains after the agreement: %s, %s" % found)
+
+
+def test_names_later(app):
+    """13.3, 13.5: a list that comes while the page is open appears there by itself."""
+    net = named("net-later", "#hosts-grow late", "#hosts-delay 15")
+    app.connect(net, app.with_networks(net))
+    begin = time.monotonic()
+    app.open_devices(net)
+    app.see(FROM_LIGHTHOUSE)
+    if time.monotonic() - begin > 13:
+        raise Skip("the device is too slow, the list has already come")
+    app.seek(lambda s: s.has("late1.bok"), "the new device appears", 45)
+
+
+def test_names_rate(app):
+    """13.4: a list is written at most once in 10 seconds, and the last one before the service ends."""
+    device = app.device
+    net = named("net-rate", "#hosts-grow rate", "#hosts-every 1")
+    app.connect(net, app.with_networks(net))
+    app.wait_list(net)
+    file = "/data/data/%s/%s" % (APP, app.lists(net).pop())
+    # A file is replaced, so each version has a number and a time of its own.
+    seen = device.shell("end=$(($(date +%%s) + 35)); while [ $(date +%%s) -lt $end ]; do stat -c '%%i %%y' %s; sleep 0.1; done"
+                        % shlex.quote(file), timeout=50)
+    versions = set(line for line in seen.splitlines() if re.match(r"\d+ \d{4}-", line))
+    check(2 <= len(versions) <= 5, "the list was written %d times in 35 seconds" % (len(versions) - 1))
+    count = len(versions)
+    time.sleep(3)
+    before = app.digest(app.lists(net).pop())
+    app.switch(net, False)
+    app.wait_no_tun()
+    wait_until(lambda: app.digest(app.lists(net).pop()) != before, 5, "the last list is stored after the end (%d versions before)" % count)
+
+
+def test_names_not_stored(app):
+    """13.4: neither a list with another certificate nor an empty one is stored."""
+    other = named("net-other-node", "#hosts-grow wrong", "#node " + "cd" * 32)
+    screen = app.with_networks(other, FIXED)
+    for net in (other, FIXED):
+        app.connect(net, screen)
+        stays(lambda: not app.lists(net), 12, "a list of %s is stored" % net.name)
+        app.switch(net, False)
+        app.wait_no_tun()
+        time.sleep(1)
+        check(not app.lists(), "after the end there is a list: %s" % sorted(app.lists()))
+        screen = app.device.screen()
+
+
+def test_names_deleted(app):
+    """13.4: a list is removed with its network. One whose network does not exist is removed later."""
+    device = app.device
+    app.store_list(LIST, app.with_networks(LIST, LIST_TWO))
+    app.store_list(LIST_TWO)
+    lost = app.lists(LIST).pop()
+    device.as_app("cp %s list.test" % shlex.quote(lost))
+    try:
+        app.open_page(LIST)
+        app.press("Delete")
+        screen = device.wait_screen(lambda s: s.button("Cancel"), 5, "a question before the network is deleted")
+        device.tap(screen.button("Delete"))
+        wait_until(lambda: app.stored[LIST.name] not in app.files() and not app.lists(LIST), 6, "network and list are deleted")
+        check(len(app.lists(LIST_TWO)) == 1, "the list of the other network is gone")
+        app.stop()
+        device.as_app("cp list.test %s" % shlex.quote(lost))
+        check(lost in app.files(), "the test could not bring the list back")
+        app.open()
+        wait_until(lambda: lost not in app.files(), 10, "the list without a network is removed")
+        check(len(app.lists(LIST_TWO)) == 1, "the list of the other network was removed as well")
+    finally:
+        device.as_app("rm -f list.test")
+
+
+def test_names_many(app):
+    """13.5, 13.7: 2000 devices neither hang the page nor end the app."""
+    device = app.device
+    net = named("net-many", "#hosts-count 2000")
+    app.store_list(net, app.with_networks(net))
+    main = device.pid(APP)
+    begin = device.shell("date '+%m-%d %H:%M:%S.000'")
+    app.open_devices(net)
+    app.seek(lambda s: s.row("h1.bok"), "the first device", 20)
+    for _ in range(5):
+        before = device.screen().texts()
+        device.scroll(device.screen(), True)
+        device.wait_screen(lambda s: s.texts() != before, 5, "the page moves")
+    names = [found.group() for found in (re.match(r"h\d+\.bok", t) for t in device.screen().texts()) if found]
+    check(names, "there is no device on the screen after scrolling")
+    app.tap_device(names[len(names) // 2])
+    device.shell("input keyevent KEYCODE_BACK")
+    start = time.monotonic()
+    app.leave()
+    check(time.monotonic() - start < 10, "the way back takes %.0f s" % (time.monotonic() - start))
+    check(device.pid(APP) == main, "the app has ended")
+    frozen = [l for l in device.shell("logcat -d -b events -T '%s'" % begin, timeout=60).splitlines() if "am_anr" in l and APP in l]
+    check(not frozen, "the app did not answer: %s" % frozen[:1])
+
+
+def test_browser_lookups_off(app):
+    """13.5, 13.6: without an agreement or without servers, the reason of section 13.6 is named, also while a connection is made."""
+    device = app.device
+    empty = named("net-fixed-no-servers", servers=[], printer="192.0.2.10")
+    slow = named("net-names-slow", "#start-delay 25", printer="192.0.2.10")
+    app.with_networks(FIXED, empty, slow)
+    screen = app.with_old(FIXED)
+    for net, reason in ((FIXED, NOT_AGREED), (empty, NO_SERVERS)):
+        app.connect(net, screen)
+        device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+        app.open_devices(net)
+        app.not_in_browser("printer.bok", reason)
+        app.switch(net, False, app.leave())
+        app.wait_no_tun()
+        screen = device.screen()
+    app.switch(slow, True, screen)
+    begin = time.monotonic()
+    device.wait_screen(lambda s: s.word("Connecting"), 5, "Connecting on the home screen")
+    app.open_devices(slow)
+    app.tap_device("printer.bok")
+    screen = device.screen()
+    if time.monotonic() - begin > 22:
+        raise Skip("the device is too slow, the start had already ended")
+    check(not screen.usable(BROWSER) and any("connect first" in t.lower() for t in screen.texts()), "the browser is offered during a start")
+
+
+def test_browser_excluded(app):
+    """13.5: a browser that the running connection leaves out is not used. A newer choice counts only after the next connection."""
+    device = app.device
+    label = {"com.android.chrome": "Chrome", "org.mozilla.firefox": "Firefox"}.get(need_browser(device))
+    if not label:
+        raise Skip("the test does not know the name of the browser of this device")
+    reason = label + " is left out of the VPN. Change it under"
+    app.store_list(LIST, app.with_networks(LIST))
+
+    def connect_again():
+        screen = app.leave()
+        if screen.toggle(LIST.name).checked:
+            app.switch(LIST, False, screen)
+            app.wait_no_tun()
+        app.connect(LIST)
+        device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+        app.open_devices(LIST)
+
+    def offered():
+        screen = app.tap_device("lista1.bok")
+        check(screen.usable(BROWSER), "the browser is not offered: " + " | ".join(screen.texts())[:400])
+        device.shell("input keyevent KEYCODE_BACK")
+        device.wait_screen(lambda s: not s.button(COPY_ADDRESS), 5, "the choice is closed")
+
+    connect_again()
+    app.set_outside(label, True)
+    offered()
+    connect_again()
+    app.not_in_browser("lista1.bok", reason)
+    app.set_outside(label, False)
+    app.not_in_browser("lista1.bok", reason)
+    connect_again()
+    offered()
+
+
+def test_browser_other_zone(app):
+    """13.5: names of newer settings with another zone than that of the running node are not opened."""
+    device = app.device
+    app.with_joined()
+
+    def renew(*lines):
+        app.renew(JOINED)
+        app.open_reply(reply(*lines))
+        app.can_be_saved()
+        app.store()
+        return app.leave()
+
+    app.connect(JOINED, renew(check_line("check", [], names=names_of(printer="192.0.2.10"))))
+    device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+    index = device.index(JOINED.address)
+    # The service refuses the new settings, so the old node goes on.
+    renew(check_line("check", [], names=names_of("internal", scanner="192.0.2.11")),
+          check_line("recheck", ["198.51.100.0/24"], names=names_of("internal", scanner="192.0.2.11")))
+    device.wait_screen(lambda s: s.button("Dismiss") and s.toggle(JOINED.name).checked, 15, "a reason, and the network is still on")
+    check(device.index(JOINED.address) == index, "the old node has not gone on")
+    app.open_devices(JOINED)
+    app.not_in_browser("scanner.internal", OUTDATED)
+    with NoBrowser(device):
+        app.not_in_browser("scanner.internal", OUTDATED)
+
+
+def test_names_refused_others(app):
+    """5.1, 13.2: the same for another zone, for names that are gone or new, and for other domains of dns."""
+    changed = {"servers": DNS["servers"], "search_domains": DNS["search_domains"], "match_domains": ["example.net"]}
+    for net in (named("net-other-zone", check_line("recheck", [], names=names_of("internal"))),
+                named("net-names-gone", check_line("recheck", [])),
+                named("net-names-new", check_line("recheck", [], names=names_of()), names=None),
+                named("net-other-domains", check_line("recheck", [], {**DNS, "search_domains": ["example.net"]}, names=names_of()),
+                      dns=DNS, confirm=(ALL_NAMES,)),
+                named("net-other-match", check_line("recheck", [], changed, names=names_of()), dns=DNS, confirm=(ALL_NAMES,))):
+        try:
+            refuse_other_result(app, net)
+        except Fail as error:
+            raise Fail("%s: %s" % (net.name, error)) from None
+
+
 USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, test_check_crash,
          test_full_tunnel, test_start_error, test_node_error, test_replace, test_replace_refused,
          test_quick_toggling, test_slow_start, test_replace_starting, test_crash_in_foreground,
@@ -2645,7 +3745,11 @@ USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, 
          test_join, test_join_code, test_join_killed, test_reply_errors, test_join_secrets, test_renew,
          test_renew_other_ca,
          test_invite, test_invite_file_refused, test_invite_errors, test_invite_update, test_invite_other_device,
-         test_invite_foreign, test_invite_check_refused, test_invite_back, test_invite_killed, test_invite_secrets]
+         test_invite_foreign, test_invite_check_refused, test_invite_back, test_invite_killed, test_invite_secrets,
+         test_names_import, test_names_connect, test_names_without_servers, test_names_old, test_use_names,
+         test_private_dns_before, test_private_dns_changes, test_names_list, test_names_page, test_names_two,
+         test_names_crash, test_names_secrets, test_names_refused, test_names_reply, test_names_invite,
+         test_device_copy, test_browser, test_browser_conditions]
 MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_discard,
         test_disconnect_while_waiting, test_notification_action,
         test_excluded_app, test_delete, test_consent, test_update,
@@ -2654,7 +3758,11 @@ MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_d
         test_request_remains, test_renew_off, test_renew_older, test_renew_refused_start,
         test_renew_without_ca, test_delete_with_request,
         test_invite_statements, test_invite_older, test_invite_choice, test_invite_connected, test_invite_update_off,
-        test_invite_request_stays, test_invite_screenshots]
+        test_invite_request_stays, test_invite_screenshots,
+        test_names_import_zones, test_names_without_dns, test_names_old_others, test_use_names_off,
+        test_private_dns_flip, test_private_dns_refused, test_private_dns_waiting, test_names_later, test_names_rate,
+        test_names_not_stored, test_names_deleted, test_names_many, test_browser_lookups_off, test_browser_excluded,
+        test_browser_other_zone, test_names_refused_others]
 SLOWEST = [test_reboot]
 
 
@@ -2668,7 +3776,9 @@ class Settings:
               ("global", "stay_on_while_plugged_in", "7"),
               ("global", "window_animation_scale", "0"),
               ("global", "transition_animation_scale", "0"),
-              ("global", "animator_duration_scale", "0")]
+              ("global", "animator_duration_scale", "0"),
+              ("global", "private_dns_mode", "opportunistic"),
+              ("global", "private_dns_specifier", None)]  # Only restored.
 
     def __init__(self, device):
         self.device = device
@@ -2679,7 +3789,8 @@ class Settings:
         shell = self.device.shell
         for space, name, value in self.WANTED:
             self.before.append((space, name, shell("settings get %s %s" % (space, name))))
-            shell("settings put %s %s %s" % (space, name, value))
+            if value is not None:
+                shell("settings put %s %s %s" % (space, name, value))
         text = shell("wm density")
         physical = re.search(r"Physical density: (\d+)", text)
         override = re.search(r"Override density: (\d+)", text)
@@ -2774,7 +3885,7 @@ def main():
         try:
             app.show_keyboard()
             settings.restore()
-            device.shell("am force-stop " + APP)
+            device.shell("setprop debug.bok.standin 0; am force-stop " + APP)
             device.shell("pm clear " + APP)
             device.shell("appops set %s ACTIVATE_VPN default; rm -f %s %s/bok-test-*" % (APP, DUMP, DOWNLOADS))
         except Fail as error:

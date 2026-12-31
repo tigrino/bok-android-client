@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -109,14 +110,25 @@ internal class SecretFiles(
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
         cipher.updateAAD(name(id))
-        return cipher.iv + cipher.doFinal(plain)
+        return cipher.iv + cipher.all(plain, 0)
     }
 
     private fun decrypt(key: SecretKey, data: ByteArray, id: String): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(8 * TAG_LENGTH, data, 0, IV_LENGTH))
         cipher.updateAAD(name(id))
-        return cipher.doFinal(data, IV_LENGTH, data.size - IV_LENGTH)
+        return cipher.all(data, IV_LENGTH)
+    }
+
+    /**
+     * Passes [data] from [start] on in pieces. The Keystore of Android 8 and 9 fails with more than about 100 KiB at once, or even returns
+     * only a part of the text without an error.
+     */
+    private fun Cipher.all(data: ByteArray, start: Int): ByteArray {
+        val result = ByteArrayOutputStream(data.size + TAG_LENGTH)
+        for (i in start until data.size step PIECE) update(data, i, minOf(PIECE, data.size - i))?.let { result.write(it, 0, it.size) }
+        doFinal()?.let { result.write(it, 0, it.size) }
+        return result.toByteArray()
     }
 
     private fun storedKey() = KeyStore.getInstance(PROVIDER).apply { load(null) }.getKey(ALIAS, null) as SecretKey?
@@ -143,6 +155,7 @@ internal class SecretFiles(
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_LENGTH = 12
         private const val TAG_LENGTH = 16
+        private const val PIECE = 32 shl 10
         private val ID = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
         // Ids become file names.

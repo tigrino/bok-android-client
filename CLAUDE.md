@@ -19,7 +19,7 @@ removes a file or section.
 | `app/src/main/res/` | Texts, icons, theme, backup rules |
 | `bok/`, `.gitmodules` | Submodule: source code of the Bok library at a fixed commit. Changes belong into its own repository |
 | `app/src/library/` | Connection to the library (JNI), for debug and release builds |
-| `app/src/standin/` | Stand-in for the library, only for `test/device/run.py`, never published |
+| `app/src/standin/` | Stand-in for the library, and a tool that makes a network look as if 1.0.0 had stored it. Only for `test/device/run.py`, never published |
 | `app/src/test/`, `app/src/androidTest/` | Unit tests, tests inside the app on a device. Written from `doc/DESIGN.md`, not from the code |
 | `test/device/` | Tests of the installed app from outside, through adb, and scripts that make throwaway networks, replies and invitations |
 | `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/` | Build settings, versions and checksums of tools and libraries |
