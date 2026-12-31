@@ -16,7 +16,7 @@ import org.json.JSONObject
 fun createBok(): BokCore = FakeBok()
 
 private class FakeBok : BokCore {
-    private class Node(val tun: ParcelFileDescriptor, val status: String) {
+    private class Node(val tun: ParcelFileDescriptor, val socket: ParcelFileDescriptor?, val status: String) {
         /** The reason, empty for a normal stop. */
         val end = CompletableFuture<String>()
         val closed = CompletableFuture<Unit>()
@@ -28,6 +28,9 @@ private class FakeBok : BokCore {
     private var node: Node? = null
     private var lastReason: String? = null
 
+    /** The configuration of the node that was the last to run. */
+    private var lastConfig: String? = null
+
     private fun instruction(config: String, name: String): String? =
         config.lines().firstOrNull { it.startsWith("#$name ") }?.substringAfter(' ')
 
@@ -38,7 +41,7 @@ private class FakeBok : BokCore {
     // Android has a function for this only from version 9 on.
     private val isolated = Process.myUid() % 100_000 >= 99_000
 
-    override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE},"enroll":${BokCore.ENROLL},"invite":${BokCore.INVITE}}"""
+    override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE},"enroll":${BokCore.ENROLL},"invite":${BokCore.INVITE},"names":${BokCore.NAMES}}"""
 
     // MOCK-UP. The code differs each time, because the app recognises a finished renewal by it.
     // The name "crash" ends the process, a name with a wrong length is refused.
@@ -101,15 +104,22 @@ private class FakeBok : BokCore {
         }
     }
 
-    override fun start(config: String, keys: String, pki: String?, tunFd: Int, logFd: Int): String? {
+    // MOCK-UP. The line "#names JSON" is the answer, for a node that runs as well as for stored settings. No lookup is answered.
+    override fun names(config: String?, pki: String?, names: String?): String =
+        (config ?: synchronized(this) { lastConfig })?.let { instruction(it, "names") } ?: refusal("no_names")
+
+    override fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String? {
         crash(config, "start")
-        val new = Node(ParcelFileDescriptor.adoptFd(tunFd), instruction(config, "status") ?: STATUS)
+        val socket = if (namesFd >= 0) ParcelFileDescriptor.adoptFd(namesFd) else null
+        val new = Node(ParcelFileDescriptor.adoptFd(tunFd), socket, instruction(config, "status") ?: STATUS)
         synchronized(this) {
             if (node != null) {
                 new.tun.close()
+                new.socket?.close()
                 return "a node is already running"
             }
             node = new
+            lastConfig = config
         }
         val delay = instruction(config, "start-delay")?.trim()?.toLongOrNull() ?: 0
         val stopped = delay > 0 && try {
@@ -138,6 +148,7 @@ private class FakeBok : BokCore {
 
     private fun finish(ended: Node, reason: String?) {
         ended.tun.close()
+        ended.socket?.close()
         synchronized(this) {
             node = null
             lastReason = reason

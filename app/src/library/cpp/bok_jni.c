@@ -53,7 +53,7 @@ static jbyteArray result(JNIEnv *env, char *text)
 }
 
 struct arguments {
-    char *config, *keys, *pki;
+    char *config, *keys, *pki, *names;
 };
 
 static void release(struct arguments *a)
@@ -61,13 +61,16 @@ static void release(struct arguments *a)
     free(a->config);
     free(a->keys);
     free(a->pki);
+    free(a->names);
 }
 
 /* On an error everything is released. */
-static bool take(JNIEnv *env, struct arguments *a, jbyteArray config, jbyteArray keys, jbyteArray pki)
+static bool take(JNIEnv *env, struct arguments *a, jbyteArray config, jbyteArray keys, jbyteArray pki,
+                 jbyteArray names)
 {
     *a = (struct arguments){0};
-    if (copy(env, config, &a->config) && copy(env, keys, &a->keys) && copy(env, pki, &a->pki))
+    if (copy(env, config, &a->config) && copy(env, keys, &a->keys) && copy(env, pki, &a->pki)
+        && copy(env, names, &a->names))
         return true;
     release(a);
     return false;
@@ -83,24 +86,37 @@ NATIVE(jbyteArray, check)(JNIEnv *env, jclass class, jbyteArray config, jbyteArr
 {
     (void)class;
     struct arguments a;
-    if (!take(env, &a, config, keys, pki))
+    if (!take(env, &a, config, keys, pki, NULL))
         return bytes(env, "{\"code\": \"config\", \"error\": \"config: zero byte or not enough memory\"}");
     char *text = bok_check(a.config, a.keys, a.pki);
     release(&a);
     return result(env, text);
 }
 
-/* tun_fd is closed in every case, like in bok_start. */
-NATIVE(jbyteArray, start)(JNIEnv *env, jclass class, jbyteArray config, jbyteArray keys, jbyteArray pki,
-                          jint tun_fd, jint log_fd)
+/* tun_fd and names_fd are closed in every case, like in bok_start_names. */
+NATIVE(jbyteArray, startNames)(JNIEnv *env, jclass class, jbyteArray config, jbyteArray keys, jbyteArray pki,
+                               jbyteArray names, jint tun_fd, jint log_fd, jint names_fd)
 {
     (void)class;
     struct arguments a;
-    if (!take(env, &a, config, keys, pki)) {
+    if (!take(env, &a, config, keys, pki, names)) {
         close(tun_fd);
+        if (names_fd >= 0)
+            close(names_fd);
         return bytes(env, "config: zero byte or not enough memory");
     }
-    char *text = bok_start(a.config, a.keys, a.pki, tun_fd, log_fd);
+    char *text = bok_start_names(a.config, a.keys, a.pki, a.names, tun_fd, log_fd, names_fd);
+    release(&a);
+    return result(env, text);
+}
+
+NATIVE(jbyteArray, names)(JNIEnv *env, jclass class, jbyteArray config, jbyteArray pki, jbyteArray names)
+{
+    (void)class;
+    struct arguments a;
+    if (!take(env, &a, config, NULL, pki, names))
+        return bytes(env, "{\"code\": \"config\", \"error\": \"config: zero byte or not enough memory\"}");
+    char *text = bok_names(a.config, a.pki, a.names);
     release(&a);
     return result(env, text);
 }

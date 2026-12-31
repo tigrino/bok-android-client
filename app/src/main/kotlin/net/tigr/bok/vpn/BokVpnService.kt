@@ -15,22 +15,30 @@ import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.system.Os
 import android.system.OsConstants
+import java.io.FileDescriptor
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.LookupsOff
+import net.tigr.bok.core.agreement
 import net.tigr.bok.core.clean
-import net.tigr.bok.core.interfaceError
 import net.tigr.bok.core.isFullTunnel
+import net.tigr.bok.core.lookupsOff
 import net.tigr.bok.core.mtuTooSmall
+import net.tigr.bok.core.namesError
+import net.tigr.bok.core.storedNames
 import net.tigr.bok.core.tunRoutes
 import net.tigr.bok.data.LastError
 import net.tigr.bok.data.Loaded
+import net.tigr.bok.data.NamesStore
 import net.tigr.bok.data.NetworkStore
 import net.tigr.bok.data.Problem
 import net.tigr.bok.data.Wish
@@ -47,10 +55,20 @@ import net.tigr.bok.data.Network as StoredNetwork
  * ordered earlier are finished.
  */
 class BokVpnService : VpnService() {
-    private class Run(val id: String, val name: String) {
+    private class Run(
+        val id: String, val name: String, val off: LookupsOff?, val excludedApps: Set<String>,
+        /** Whether there was a fixed provider for Private DNS, or null if the connection does not depend on it. */
+        val provider: Boolean?,
+    ) {
         /** The network was stored with other settings while another one was being connected. */
         var outdated = false
+
+        /** There was an attempt to connect again because of the provider. The next one needs another change. */
+        var adapted = false
     }
+
+    /** The network and the certificate of the node that ran last. [text] is what was stored of its names. */
+    private class Launched(val id: String, val fingerprint: String?, var text: String?)
 
     private val starter = Executors.newSingleThreadScheduledExecutor()
     private val stopper = Executors.newSingleThreadExecutor()
@@ -69,6 +87,10 @@ class BokVpnService : VpnService() {
 
     /** The node that is meant to run. It is null before an intended end. */
     private var current: Run? = null
+        set(value) {
+            field = value
+            Node.running = Running(value?.id, value?.off, value?.excludedApps.orEmpty(), Node.running.lists)
+        }
     private var starting = false
         set(value) {
             field = value
@@ -79,6 +101,20 @@ class BokVpnService : VpnService() {
     private var launching = false
     private var lastStartId = 0
 
+    /** Whether the network below has a fixed provider for Private DNS. Without a network, the last known value. */
+    private var provider = false
+    private var providerSince = 0L
+
+    /** The list of names is going to be stored. */
+    private var storing = false
+
+    /** Only used in [starter], and after its end in [stopper]. */
+    private var launched: Launched? = null
+    private var lastStored = -STORE_INTERVAL_MS
+
+    @Volatile
+    private var foreignNames: ForeignNames? = null
+
     private var guarded = false
     private val guardReady = CountDownLatch(1)
     private val guard = object : ServiceConnection {
@@ -87,10 +123,28 @@ class BokVpnService : VpnService() {
     }
 
     // This app is excluded from its own VPN, so its default network is the one below the VPN.
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    private val networkCallback = Below()
+
+    private inner class Below : ConnectivityManager.NetworkCallback() {
         private var known: Pair<Network, Set<LinkAddress>>? = null
 
-        override fun onAvailable(network: Network) = rebind()
+        /** Used by other threads. */
+        @Volatile
+        var network: Network? = null
+            private set(value) {
+                if (field == value) return
+                field = value
+                foreignNames?.networkChanged()
+            }
+
+        override fun onAvailable(network: Network) {
+            this.network = network
+            rebind()
+        }
+
+        override fun onLost(network: Network) {
+            this.network = null
+        }
 
         // The addresses can change without a change of the network.
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
@@ -98,6 +152,7 @@ class BokVpnService : VpnService() {
             val before = known
             known = now
             if (before != null && before.first == network && before != now) rebind()
+            providerIs(hasProvider(properties))
         }
 
         private fun rebind() {
@@ -108,7 +163,7 @@ class BokVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
-        starter.scheduleWithFixedDelay(log::limit, 0, 1, TimeUnit.MINUTES)
+        starter.scheduleWithFixedDelay(::everyMinute, 0, 1, TimeUnit.MINUTES)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = synchronized(lock) {
@@ -160,13 +215,14 @@ class BokVpnService : VpnService() {
         if (intent?.hasExtra(EXTRA_KEEP_ERROR) != true) lastError.clear()
         notifications.clearEnded()
         if (!guarded) guarded = bindService(GuardService.intent(this, owner), guard, Context.BIND_AUTO_CREATE)
-        starter.schedule({ connect(id, number) }, delay, TimeUnit.MILLISECONDS)
+        val quiet = intent?.hasExtra(EXTRA_QUIET) == true
+        starter.schedule({ connect(id, number, quiet) }, delay, TimeUnit.MILLISECONDS)
         START_NOT_STICKY
     }
 
     private fun overtaken(number: Int) = synchronized(lock) { number != generation }
 
-    private fun connect(id: String, number: Int) {
+    private fun connect(id: String, number: Int, quiet: Boolean) {
         if (overtaken(number)) return
         val error = try {
             tryConnect(id, number)
@@ -175,7 +231,7 @@ class BokVpnService : VpnService() {
             // Only the type: the text of an exception could quote a configuration.
             "${getString(R.string.error_internal)} (${e.javaClass.simpleName})"
         }
-        if (error != null) failed(number, id, error)
+        if (error != null) failed(number, id, error, quiet)
     }
 
     /** Stops the node, also one that the library is just starting. Runs on [stopper]. */
@@ -192,7 +248,7 @@ class BokVpnService : VpnService() {
         log.limit()
         // A crash before the guard exists would go unnoticed.
         guardReady.await(5, TimeUnit.SECONDS)
-        Node.core.interfaceError()?.let { return it }
+        Node.core.namesError()?.let { return it }
         val network = when (val loaded = NetworkStore(this).load(id)) {
             is Loaded.Found -> loaded.network
             Loaded.Unavailable -> return getString(R.string.error_unavailable)
@@ -209,6 +265,10 @@ class BokVpnService : VpnService() {
         }
         if (!confirmed(network, checked)) return getString(R.string.error_changed)
         if (mtuTooSmall(checked)) return getString(R.string.mtu_too_small)
+        val provider = currentProvider()
+        val off = lookupsOff(checked, network.agreed, provider)
+        // What the tun device would get without a provider.
+        val dependent = lookupsOff(checked, network.agreed, false) == null || network.dnsServers.isNotEmpty()
         synchronized(lock) {
             if (number != generation) return null
             current = null // Its end is intended from now on.
@@ -216,7 +276,7 @@ class BokVpnService : VpnService() {
         // The new device replaces the old one, so that no traffic leaves in between.
         var tun: ParcelFileDescriptor? = null
         try {
-            tun = openTun(network.name, checked, network.excludedApps)
+            tun = openTun(network, checked, off, provider)
         } finally {
             try {
                 stopper.submit(::stopNode).get()
@@ -226,10 +286,12 @@ class BokVpnService : VpnService() {
                 throw e
             }
         }
+        // The library keeps the names of the previous node only until it starts the next one.
+        storeNames()
         if (tun == null) return getString(R.string.error_taken_over)
-        val error = tun.use { launch(network, it, number) ?: return null }
+        val error = tun.use { launch(network, checked.fingerprint, it, off == null, number) ?: return null }
         if (error.isNotEmpty()) return error
-        val run = Run(id, network.name)
+        val run = Run(id, network.name, off, network.excludedApps, provider.takeIf { dependent })
         val mine = synchronized(lock) {
             (number == generation).also {
                 if (it) {
@@ -245,25 +307,125 @@ class BokVpnService : VpnService() {
             return null
         }
         log.add("connected")
+        storeNames()
+        adaptLater()
         thread(name = "await") { ended(run, Node.core.await()?.let(::clean)) }
         return null
     }
 
     /** Returns an error, an empty text if the node runs, or null if it was overtaken before. */
-    private fun launch(network: StoredNetwork, tun: ParcelFileDescriptor, number: Int): String? {
+    private fun launch(network: StoredNetwork, fingerprint: String?, tun: ParcelFileDescriptor, lookups: Boolean, number: Int): String? {
         synchronized(lock) {
             if (number != generation) return null
             launching = true
         }
         try {
+            val names = NamesStore(this).load(network.id)
             log.descriptor().use { logFd ->
-                // From detachFd on, the library owns the descriptor, also if it fails.
-                val error = Node.core.start(network.config, network.keys, network.pki, tun.detachFd(), logFd?.fd ?: -1)
-                return error?.let(::clean).orEmpty()
+                (if (lookups) answerForeignNames() else null).use { socket ->
+                    launched = Launched(network.id, fingerprint, names)
+                    // From detachFd on, the library owns the descriptors, also if it fails. It closes its end of the socket, which
+                    // ends ForeignNames.
+                    val error = Node.core.startNames(
+                        network.config, network.keys, network.pki, names, tun.detachFd(), logFd?.fd ?: -1, socket?.detachFd() ?: -1,
+                    )
+                    return error?.let(::clean).orEmpty()
+                }
             }
         } finally {
             synchronized(lock) { launching = false }
         }
+    }
+
+    /** Returns the end of the socket for the library. */
+    private fun answerForeignNames(): ParcelFileDescriptor {
+        val mine = FileDescriptor()
+        val other = FileDescriptor()
+        Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_SEQPACKET, 0, mine, other)
+        val socket = own(other)
+        try {
+            foreignNames = ForeignNames(own(mine), networkCallback::network, ::newList)
+        } catch (e: Throwable) {
+            socket.close()
+            throw e
+        }
+        return socket
+    }
+
+    private fun own(descriptor: FileDescriptor): ParcelFileDescriptor = try {
+        ParcelFileDescriptor.dup(descriptor)
+    } finally {
+        Os.close(descriptor)
+    }
+
+    /** The library has a new list of names. */
+    private fun newList(): Unit = synchronized(lock) {
+        if (storing) return
+        storing = true
+        val delay = (lastStored + STORE_INTERVAL_MS - SystemClock.elapsedRealtime()).coerceIn(0, STORE_INTERVAL_MS)
+        starter.schedule({
+            synchronized(lock) { storing = false }
+            storeNames()
+        }, delay, TimeUnit.MILLISECONDS)
+    }
+
+    private fun everyMinute() {
+        log.limit()
+        // Without lookups there is no socket on which the library could announce a new list.
+        if (synchronized(lock) { current?.off } != null) storeNames()
+    }
+
+    /** Stores the names of the node that runs or was the last to run. See [launched] for the threads that may call it. */
+    private fun storeNames() {
+        val last = launched ?: return
+        try {
+            val names = storedNames(Node.core.names(null, null, null)) ?: return
+            // The list of one network must never be stored for another.
+            if (names.node != last.fingerprint || names.text == last.text) return
+            if (!NamesStore(this).save(last.id, names.text)) return
+            last.text = names.text
+            synchronized(lock) {
+                lastStored = SystemClock.elapsedRealtime()
+                Node.running = Node.running.copy(lists = Node.running.lists + 1)
+            }
+        } catch (e: Exception) {
+            // The list is fetched again. It must not end a connection.
+        }
+    }
+
+    private fun hasProvider(properties: LinkProperties) = Build.VERSION.SDK_INT >= 28 && properties.privateDnsServerName != null
+
+    /** The callback can be late directly after the start of this service. */
+    private fun currentProvider(): Boolean {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        connectivity.activeNetwork?.let(connectivity::getLinkProperties)?.let { providerIs(hasProvider(it)) }
+        return synchronized(lock) { provider }
+    }
+
+    private fun providerIs(value: Boolean): Unit = synchronized(lock) {
+        if (value == provider) return
+        provider = value
+        providerSince = SystemClock.elapsedRealtime()
+        current?.adapted = false
+        adaptLater()
+    }
+
+    private fun adaptLater() {
+        try {
+            starter.schedule(::adapt, PROVIDER_DELAY_MS, TimeUnit.MILLISECONDS)
+        } catch (e: RejectedExecutionException) {
+            // The service has ended.
+        }
+    }
+
+    /** Connects again if a provider for Private DNS has appeared or gone, because the tun device needs other DNS servers then. */
+    private fun adapt(): Unit = synchronized(lock) {
+        val run = current ?: return
+        if (starting || run.provider == null || run.provider == provider || run.adapted) return
+        // A later change has its own call.
+        if (SystemClock.elapsedRealtime() - providerSince < PROVIDER_DELAY_MS) return
+        run.adapted = true
+        startService(changedIntent(this, run.id).putExtra(EXTRA_KEEP_ERROR, true).putExtra(EXTRA_QUIET, true))
     }
 
     /**
@@ -273,11 +435,12 @@ class BokVpnService : VpnService() {
     private fun confirmed(network: StoredNetwork, checked: CheckResult.Valid): Boolean =
         network.allTraffic == isFullTunnel(checked) &&
             network.routes.toSet() == tunRoutes(checked.networks, checked.routes).map { it.toString() }.toSet() &&
-            network.dnsServers.toSet() == checked.dns?.servers.orEmpty().toSet()
+            network.dnsServers.toSet() == checked.dns?.servers.orEmpty().toSet() &&
+            (network.agreed == null || network.agreed == checked.agreement())
 
-    private fun openTun(name: String, checked: CheckResult.Valid, excludedApps: Set<String>): ParcelFileDescriptor? {
+    private fun openTun(network: StoredNetwork, checked: CheckResult.Valid, off: LookupsOff?, provider: Boolean): ParcelFileDescriptor? {
         val builder = Builder()
-            .setSession(name)
+            .setSession(network.name)
             .setMtu(checked.mtu)
             .setConfigureIntent(Notifications.openApp(this))
         checked.networks.forEach { builder.addAddress(it.address, it.length) }
@@ -286,13 +449,18 @@ class BokVpnService : VpnService() {
         if (!isFullTunnel(checked)) {
             builder.allowFamily(OsConstants.AF_INET).allowFamily(OsConstants.AF_INET6)
         }
-        checked.dns?.let { dns ->
+        val names = checked.names
+        val dns = checked.dns
+        if (off == null && names != null) {
+            names.servers.forEach(builder::addDnsServer)
+            names.searchDomains.forEach(builder::addSearchDomain)
+        } else if (dns != null && !provider) {
             dns.servers.forEach(builder::addDnsServer)
             dns.searchDomains.forEach(builder::addSearchDomain)
         }
         // The packets of the node itself must never enter the tunnel.
         builder.addDisallowedApplication(packageName)
-        for (app in excludedApps) {
+        for (app in network.excludedApps) {
             try {
                 builder.addDisallowedApplication(app)
             } catch (e: PackageManager.NameNotFoundException) {
@@ -304,8 +472,8 @@ class BokVpnService : VpnService() {
         return builder.establish()
     }
 
-    /** A start has failed. The previous node goes on if it still runs. */
-    private fun failed(number: Int, id: String?, error: String): Unit = synchronized(lock) {
+    /** A start has failed. The previous node goes on if it still runs, and the user is not told if the start was [quiet]. */
+    private fun failed(number: Int, id: String?, error: String, quiet: Boolean = false): Unit = synchronized(lock) {
         if (number != generation) return
         starting = false
         log.add("start failed")
@@ -315,7 +483,8 @@ class BokVpnService : VpnService() {
         } else {
             // In this order, so that the screens never show the error beside "Connecting".
             Node.currentId = previous.id
-            lastError.write(Problem(id, error))
+            if (!quiet) lastError.write(Problem(id, error))
+            adaptLater()
             try {
                 wish.set(previous.id, owner, command())
                 showNotification(previous.name)
@@ -382,9 +551,12 @@ class BokVpnService : VpnService() {
         // Only after the wish is gone, because the guard would restart the VPN otherwise.
         if (guarded) unbindService(guard)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
-        stopper.execute(::stopNode)
-        stopper.shutdown()
         starter.shutdownNow()
+        stopper.execute {
+            stopNode()
+            if (starter.awaitTermination(5, TimeUnit.SECONDS)) storeNames()
+        }
+        stopper.shutdown()
         super.onDestroy()
     }
 
@@ -401,9 +573,13 @@ class BokVpnService : VpnService() {
         private const val ACTION_DISCONNECT = "net.tigr.bok.DISCONNECT"
         private const val ACTION_CHANGED = "net.tigr.bok.CHANGED"
         private const val EXTRA_KEEP_ERROR = "keep_error"
+        private const val EXTRA_QUIET = "quiet"
         private const val EXTRA_ID = "id"
         private const val EXTRA_DELAY = "delay"
         private const val EXTRA_COMMAND = "command"
+
+        private const val STORE_INTERVAL_MS = 10_000L
+        private const val PROVIDER_DELAY_MS = 2_000L
 
         /**
          * The time of the last command of the user, in the process of the screens. The guard compares it

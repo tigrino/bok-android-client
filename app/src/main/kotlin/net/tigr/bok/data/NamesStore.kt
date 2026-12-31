@@ -13,24 +13,27 @@ class NamesStore(context: Context) {
 
     fun load(id: String): String? = (files.read(id) { it } as? Content.Found)?.value?.takeIf { it.length <= MAX_LENGTH }
 
-    /** Stores nothing for a network that does not exist any more. */
-    fun save(id: String, names: String) {
-        if (names.length > MAX_LENGTH || id !in networks.ids()) return
+    /** Returns whether it was stored. Stores nothing for a network that does not exist any more. */
+    fun save(id: String, names: String): Boolean {
+        if (names.length > MAX_LENGTH || id !in networks.ids()) return false
         try {
             files.write(id, names)
         } catch (e: IOException) {
             // The next start fetches it again.
+            return false
         }
         // The network may have been deleted in the meantime by the main process.
-        if (id !in networks.ids()) files.delete(id)
+        return (id in networks.ids()).also { if (!it) files.delete(id) }
     }
 
     fun delete(id: String) = files.delete(id)
 
     /** Removes lists of networks that do not exist any more. */
     fun deleteOrphans() {
+        // In this order, because a new network can get its list in between.
+        val lists = files.ids()
         val existing = networks.ids().toSet()
-        files.ids().filterNot { it in existing }.forEach(files::delete)
+        lists.filterNot { it in existing }.forEach(files::delete)
     }
 
     private companion object {

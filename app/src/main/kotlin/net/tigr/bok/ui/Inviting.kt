@@ -318,7 +318,7 @@ class Inviting(
 
     val complete: Boolean
         get() = checked?.takeover != null && target.let { it != null && (it.network != null || name.isNotBlank() && !inUse(name)) } &&
-            (replaceConfirmed || !older && !otherDevice)
+            (replaceConfirmed || !older && !otherDevice) && checked?.let { !it.publicZone || it.zoneConfirmed } == true
 
     /** The page says what the network takes over, right above the button that calls this. */
     fun join() {

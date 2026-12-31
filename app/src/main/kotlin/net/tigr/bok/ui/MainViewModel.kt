@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.net.ConnectivityManager
+import android.os.Build
 import android.os.IBinder
 import android.os.RemoteException
 import android.os.SystemClock
@@ -29,12 +30,20 @@ import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
 import net.tigr.bok.core.Health
 import net.tigr.bok.core.HealthTracker
+import net.tigr.bok.core.Host
+import net.tigr.bok.core.HostList
+import net.tigr.bok.core.LookupsOff
 import net.tigr.bok.core.NodeStatus
 import net.tigr.bok.core.Takeover
+import net.tigr.bok.core.agreement
+import net.tigr.bok.core.isPublicZone
+import net.tigr.bok.core.lookupsOff
 import net.tigr.bok.core.mtuTooSmall
 import net.tigr.bok.data.KeyMissingException
 import net.tigr.bok.data.LastError
 import net.tigr.bok.data.Listing
+import net.tigr.bok.data.Loaded
+import net.tigr.bok.data.NamesStore
 import net.tigr.bok.data.Network
 import net.tigr.bok.data.NetworkStore
 import net.tigr.bok.data.Problem
@@ -48,6 +57,10 @@ import net.tigr.bok.vpn.ControlService
 import net.tigr.bok.vpn.ICheck
 import net.tigr.bok.vpn.IControl
 import net.tigr.bok.vpn.LogFile
+import net.tigr.bok.vpn.MAX_NAMES
+import net.tigr.bok.vpn.Running
+import net.tigr.bok.vpn.receive
+import net.tigr.bok.vpn.send
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -57,6 +70,19 @@ data class Connection(
     val health: Health = Health.OFF,
     val status: NodeStatus = NodeStatus.STOPPED,
     val problem: Problem? = null,
+    val running: Running = Running(),
+    /** The fixed provider for Private DNS in the network below, or null. */
+    val provider: String? = null,
+)
+
+/** What the page of a network shows besides the stored settings. */
+class Details(
+    /** Null if the list could not be read. */
+    val hosts: List<Host>?,
+    /** False if names are switched off in the configuration. */
+    val hasNames: Boolean,
+    /** For the question whether to use the names, or null if nothing has to be asked. */
+    val offer: Checked?,
 )
 
 /** The input of the import page. It is never saved by Android, because it contains secrets. */
@@ -85,9 +111,13 @@ data class ImportForm(
 class Checked(val result: CheckResult, val takeover: Takeover?) {
     var trafficConfirmed by mutableStateOf(false)
     var dnsConfirmed by mutableStateOf(false)
+    var zoneConfirmed by mutableStateOf(false)
+
+    /** Names of public websites could end in the zone of this network. */
+    val publicZone = (result as? CheckResult.Valid)?.names?.let { isPublicZone(it.zone) } == true
     val confirmed: Boolean
         get() = takeover != null && (!takeover.allTraffic || trafficConfirmed) &&
-            (takeover.dnsServers.isEmpty() || dnsConfirmed)
+            (takeover.dnsServers.isEmpty() || dnsConfirmed) && (!publicZone || zoneConfirmed)
 
     /** The network to store, or null if it was refused or not confirmed. */
     fun network(
@@ -101,7 +131,7 @@ class Checked(val result: CheckResult, val takeover: Takeover?) {
             notAfter = valid.notAfter, allTraffic = takeover.allTraffic,
             routes = takeover.routes.map { it.toString() }, dnsServers = takeover.dnsServers,
             excludedApps = excludedApps, created = created, renewedBy = renewedBy, deviceName = valid.deviceName,
-            addresses = valid.addresses,
+            addresses = valid.addresses, agreed = valid.agreement(),
         )
     }
 }
@@ -109,6 +139,7 @@ class Checked(val result: CheckResult, val takeover: Takeover?) {
 class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val store = NetworkStore(app)
     private val requestStore = RequestStore(app)
+    private val namesStore = NamesStore(app)
     private val log = LogFile(app)
     private val tracker = HealthTracker()
 
@@ -190,6 +221,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Runs while the app is visible. */
     suspend fun watch() {
         reload()
+        change { namesStore.deleteOrphans() }
         while (true) {
             bind()
             refresh()
@@ -200,11 +232,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun refresh() {
         val c = control
         val asked = command
+        var running = Running()
         val (id, status, problem) = withContext(Dispatchers.IO) {
             val problem = lastError.read()
             try {
                 // Without an id, the node may still be busy stopping, which is of no interest.
                 val id = c?.currentId()
+                if (c != null) running = Running.parse(c.running())
                 Triple(id, if (id == null) NodeStatus.STOPPED else NodeStatus.parse(c.status()), problem)
             } catch (e: RemoteException) {
                 Triple(null, NodeStatus.STOPPED, problem)
@@ -213,15 +247,17 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         if (asked !== command) return
         reportedId = id
         // This app is outside its own VPN, so this is the network below it.
-        val network = app.getSystemService(ConnectivityManager::class.java).activeNetwork?.networkHandle
-        val health = tracker.update(status, network, SystemClock.elapsedRealtime())
+        val connectivity = app.getSystemService(ConnectivityManager::class.java)
+        val network = connectivity.activeNetwork
+        val provider = if (Build.VERSION.SDK_INT >= 28) network?.let(connectivity::getLinkProperties)?.privateDnsServerName else null
+        val health = tracker.update(status, network?.networkHandle, SystemClock.elapsedRealtime())
         val waiting = command?.takeIf {
             id == it.before && SystemClock.elapsedRealtime() < it.until && (problem == null || problem == it.shown.problem)
         }
         if (waiting == null) command = null
         // Between two steps of a start, the library can be without a node.
         connection = waiting?.shown
-            ?: Connection(id, if (id != null && health == Health.OFF) Health.CONNECTING else health, status, problem)
+            ?: Connection(id, if (id != null && health == Health.OFF) Health.CONNECTING else health, status, problem, running, provider)
         if (version.isEmpty() && c != null) {
             version = withContext(Dispatchers.IO) {
                 try {
@@ -232,6 +268,42 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                     ""
                 }
             }
+        }
+    }
+
+    /** The connection at this moment. */
+    suspend fun running(): Running = withContext(Dispatchers.IO) {
+        try {
+            control?.let { Running.parse(it.running()) }
+        } catch (e: RemoteException) {
+            null
+        } ?: Running()
+    }
+
+    /** Returns null if the network cannot be read. */
+    suspend fun details(id: String): Details? {
+        // Its process must not create keys for a request while it works on names of others.
+        if (joining.busy) return null
+        val network = withContext(Dispatchers.IO) { (store.load(id) as? Loaded.Found)?.network } ?: return null
+        val examined = if (network.agreed == null) examine(network.config, network.keys, network.pki) else null
+        val valid = examined?.result as? CheckResult.Valid
+        val input = withContext(Dispatchers.IO) {
+            JSONObject().put("config", network.config).put("pki", network.publicPki).put("names", namesStore.load(id)).toString()
+        }
+        val list = isolated { check -> HostList.parse(send(input).use(check::names).receive(MAX_NAMES)) }
+        return Details(
+            hosts = (list as? HostList.Hosts)?.hosts,
+            hasNames = if (network.agreed != null) network.agreed.zone != null else valid?.names != null,
+            offer = examined?.takeIf { valid != null && lookupsOff(valid, null, false) == LookupsOff.NOT_AGREED },
+        )
+    }
+
+    /** The user has agreed to what [checked] says about names. */
+    fun useNames(id: String, checked: Checked) {
+        val agreement = (checked.result as? CheckResult.Valid)?.agreement() ?: return
+        change {
+            store.change(id) { it.withAgreement(agreement) }
+            BokVpnService.changed(app, id)
         }
     }
 
@@ -319,6 +391,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                         } catch (e: RuntimeException) {
                             // Android passes some exceptions of the other process on.
                             null
+                        } catch (e: IOException) {
+                            // From a pipe to it.
+                            null
                         }
                     )
                 }
@@ -375,6 +450,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             // After a crash, the network is not connected at the moment but would be again.
             if (Wish(app).id == network.id) BokVpnService.disconnect(app)
             store.delete(network.id)
+            namesStore.delete(network.id)
         }
     }
 
@@ -382,6 +458,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun removeLost() = change {
         store.deleteLost()
+        namesStore.deleteOrphans()
     }
 
     private fun change(action: () -> Unit) = viewModelScope.launch {

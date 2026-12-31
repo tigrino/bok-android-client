@@ -143,7 +143,8 @@ class InvitationResultTest {
         private fun unused(): Nothing = throw AssertionError("only the version is needed")
         override fun version() = version
         override fun check(config: String, keys: String, pki: String?) = unused()
-        override fun start(config: String, keys: String, pki: String?, tunFd: Int, logFd: Int) = unused()
+        override fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int) = unused()
+        override fun names(config: String?, pki: String?, names: String?) = unused()
         override fun await() = unused()
         override fun stop() = unused()
         override fun rebind() = unused()

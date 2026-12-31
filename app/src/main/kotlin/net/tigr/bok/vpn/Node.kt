@@ -14,4 +14,8 @@ object Node {
     /** The node of [currentId] does not run yet, but perhaps still that of another network. */
     @Volatile
     var starting = false
+
+    /** The connection of the node that runs. */
+    @Volatile
+    var running = Running()
 }

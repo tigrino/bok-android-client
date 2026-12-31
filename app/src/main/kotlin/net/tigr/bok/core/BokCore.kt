@@ -10,8 +10,18 @@ interface BokCore {
     fun version(): String
     fun check(config: String, keys: String, pki: String?): String
 
-    /** Takes ownership of [tunFd] in every case, also if it fails. Works on a duplicate of [logFd]. */
-    fun start(config: String, keys: String, pki: String?, tunFd: Int, logFd: Int): String?
+    /**
+     * Takes ownership of [tunFd] and [namesFd] in every case, also if it fails. Works on a duplicate of [logFd].
+     * [names] is the text of [StoredNames] from an earlier connection. [namesFd] is one end of a pair of sockets for the
+     * names that do not belong to the network, or -1 if the node answers no lookups.
+     */
+    fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String?
+
+    /**
+     * The devices of the network, see [HostList] and [storedNames]. With arguments they come from [names], and [pki] can be
+     * without the key. Without any, they are those of the node that runs or was the last to run.
+     */
+    fun names(config: String?, pki: String?, names: String?): String
 
     /** Blocks until the node has stopped and returns the reason, or null after a normal stop. */
     fun await(): String?
@@ -44,6 +54,9 @@ interface BokCore {
         /** The version of the format of invitations. */
         const val INVITE = 1
 
+        /** The version of the functions for names. */
+        const val NAMES = 1
+
         /** The version of the formats of requests and replies. */
         const val ENROLL = 1
     }
@@ -53,6 +66,13 @@ interface BokCore {
 fun BokCore.interfaceError(): String? {
     val found = interfaceOf(version())
     return if (found == BokCore.INTERFACE) null else "The library has the interface $found instead of ${BokCore.INTERFACE}"
+}
+
+/** An error if the library does not have the functions for names that this app was written for. */
+fun BokCore.namesError(): String? {
+    interfaceError()?.let { return it }
+    val found = namesOf(version())
+    return if (found == BokCore.NAMES) null else "The library has the version $found for names instead of ${BokCore.NAMES}"
 }
 
 /** An error if the library cannot create requests and open replies in the form that this app was written for. */

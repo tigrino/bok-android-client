@@ -30,7 +30,7 @@ sealed interface HostList {
 
         private fun host(o: JSONObject): Host? {
             val certificate = (o.opt("certificate") as? String)?.let(::clean)
-            val names = o.optJSONArray("names").texts(MAX_ENTRIES).filter(NAME::matches)
+            val names = o.optJSONArray("names").texts(MAX_ENTRIES).filter(::isDnsName)
             if (certificate == null && names.isEmpty()) return null
             val addresses = o.optJSONArray("addrs").texts(MAX_ENTRIES).filter { Prefix.parse("$it/128") != null || Prefix.parse("$it/32") != null }
             return Host(names, certificate, addresses, (o.opt("problem") as? String)?.let(::clean))
@@ -40,9 +40,6 @@ sealed interface HostList {
             if (this == null) emptyList() else (0 until minOf(length(), limit)).mapNotNull { opt(it) as? String }
 
         private fun JSONArray.objects(): List<JSONObject> = (0 until minOf(length(), MAX_HOSTS)).mapNotNull { optJSONObject(it) }
-
-        /** Names become part of a link. */
-        private val NAME = Regex("[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
     }
 }
 

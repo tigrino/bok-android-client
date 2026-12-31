@@ -3,11 +3,12 @@ package net.tigr.bok.vpn
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import net.tigr.bok.core.createBok
 import net.tigr.bok.core.enrollError
-import net.tigr.bok.core.interfaceError
 import net.tigr.bok.core.inviteError
+import net.tigr.bok.core.namesError
 import org.json.JSONObject
 
 /** Runs in an isolated process, because nobody has accepted the configuration or the reply yet. */
@@ -15,8 +16,15 @@ class CheckService : Service() {
     private val core by lazy { createBok() }
 
     private val binder = object : ICheck.Stub() {
+        override fun names(input: ParcelFileDescriptor): ParcelFileDescriptor {
+            // Read before the return, so that the caller can write while it waits.
+            val o = JSONObject(input.receive(MAX_NAMES))
+            fun text(name: String) = if (o.isNull(name)) null else o.getString(name)
+            return send(refused(core.namesError()) ?: core.names(text("config").orEmpty(), text("pki"), text("names")))
+        }
+
         override fun check(config: String, keys: String, pki: String?): String =
-            refused(core.interfaceError()) ?: core.check(config, keys, pki)
+            refused(core.namesError()) ?: core.check(config, keys, pki)
 
         override fun enrollRequest(name: String): String =
             refused(core.enrollError()) ?: core.enrollRequest(name)

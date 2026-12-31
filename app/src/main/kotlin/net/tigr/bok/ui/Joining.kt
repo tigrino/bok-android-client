@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
+import net.tigr.bok.core.suggestedName
 import net.tigr.bok.core.ReplyResult
 import net.tigr.bok.core.RequestResult
 import net.tigr.bok.core.sameCheck
@@ -146,7 +147,7 @@ class Joining(
     fun prepare(renewalOf: String?) {
         if (deviceName != null || blocked != null) return
         if (renewalOf == null) {
-            deviceName = Build.MODEL
+            deviceName = suggestedName(Build.MODEL)
             return
         }
         work {

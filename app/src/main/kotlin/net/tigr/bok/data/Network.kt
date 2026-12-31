@@ -1,5 +1,7 @@
 package net.tigr.bok.data
 
+import net.tigr.bok.core.Agreement
+import net.tigr.bok.core.FixedName
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -27,14 +29,22 @@ class Network(
     val deviceName: String? = null,
     /** The VPN addresses in the certificate with their length, null like [deviceName]. */
     val addresses: List<String>? = null,
+    /** Null for networks that were stored by a version without names. */
+    val agreed: Agreement? = null,
 ) {
     /** The CA certificates in [pki], or null if only [config] has them. */
     val ca: String? get() = pki?.let { JSONObject(it).optString("ca") }?.takeIf { it.isNotBlank() }
 
     fun withExcludedApps(apps: Set<String>) =
-        Network(id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, apps, created, renewedBy, deviceName, addresses)
+        Network(id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, apps, created, renewedBy, deviceName, addresses, agreed)
 
-    fun summary() = Summary(id, name, notAfter, allTraffic, routes, dnsServers, excludedApps)
+    fun withAgreement(agreement: Agreement) =
+        Network(id, name, config, keys, pki, notAfter, allTraffic, routes, dnsServers, excludedApps, created, renewedBy, deviceName, addresses, agreement)
+
+    /** [pki] without the private key, for a check of the names. */
+    val publicPki: String? get() = pki?.let { JSONObject(it).apply { remove("key") }.toString() }
+
+    fun summary() = Summary(id, name, notAfter, allTraffic, routes, dnsServers, excludedApps, addresses, agreed)
 
     fun toJson(): String = JSONObject()
         .put("name", name)
@@ -50,15 +60,33 @@ class Network(
         .put("renewed_by", renewedBy ?: JSONObject.NULL)
         .put("device_name", deviceName ?: JSONObject.NULL)
         .put("addresses", addresses?.let { JSONArray(it) } ?: JSONObject.NULL)
+        .put("names", agreed?.let(::json) ?: JSONObject.NULL)
         .toString()
 
     // No secrets in logs or messages.
     override fun toString() = "Network($id)"
 
     companion object {
+        private fun json(agreed: Agreement) = JSONObject()
+            .put("zone", agreed.zone ?: JSONObject.NULL)
+            .put("hosts", JSONArray(agreed.hosts.map { JSONObject().put("name", it.name).put("addrs", JSONArray(it.addresses)) }))
+            .put("search_domains", JSONArray(agreed.searchDomains))
+            .put("match_domains", JSONArray(agreed.matchDomains))
+
+        private fun agreement(o: JSONObject): Agreement {
+            val hosts = o.getJSONArray("hosts")
+            return Agreement(
+                zone = if (o.isNull("zone")) null else o.getString("zone"),
+                hosts = (0 until hosts.length()).map { hosts.getJSONObject(it) }.map { FixedName(it.getString("name"), it.list("addrs")) },
+                searchDomains = o.list("search_domains"),
+                matchDomains = o.list("match_domains"),
+            )
+        }
+
+        private fun JSONObject.list(name: String) = getJSONArray(name).let { a -> (0 until a.length()).map { a.getString(it) } }
+
         fun fromJson(id: String, text: String): Network {
             val o = JSONObject(text)
-            fun texts(name: String) = o.getJSONArray(name).let { a -> (0 until a.length()).map { a.getString(it) } }
             fun textOrNull(name: String) = if (o.isNull(name)) null else o.getString(name)
             return Network(
                 id = id,
@@ -68,13 +96,14 @@ class Network(
                 pki = textOrNull("pki"),
                 notAfter = o.getString("not_after"),
                 allTraffic = o.getBoolean("all_traffic"),
-                routes = texts("routes"),
-                dnsServers = texts("dns_servers"),
-                excludedApps = texts("excluded_apps").toSet(),
+                routes = o.list("routes"),
+                dnsServers = o.list("dns_servers"),
+                excludedApps = o.list("excluded_apps").toSet(),
                 created = textOrNull("created"),
                 renewedBy = textOrNull("renewed_by"),
                 deviceName = textOrNull("device_name"),
-                addresses = if (o.isNull("addresses")) null else texts("addresses"),
+                addresses = if (o.isNull("addresses")) null else o.list("addresses"),
+                agreed = if (o.isNull("names")) null else agreement(o.getJSONObject("names")),
             )
         }
 
@@ -95,4 +124,6 @@ data class Summary(
     val routes: List<String>,
     val dnsServers: List<String>,
     val excludedApps: Set<String>,
+    val addresses: List<String>? = null,
+    val agreed: Agreement? = null,
 )

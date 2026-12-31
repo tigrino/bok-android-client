@@ -1,0 +1,42 @@
+package net.tigr.bok.vpn
+
+import net.tigr.bok.core.LookupsOff
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+/** The connection as it was made. The stored settings can be newer. */
+data class Running(
+    /** Null while no network is connected. */
+    val id: String? = null,
+    /** Why the node answers no lookups, or null if it does. */
+    val off: LookupsOff? = null,
+    val excludedApps: Set<String> = emptySet(),
+    /** Differs after a list of names was stored. */
+    val lists: Int = 0,
+) {
+    fun toJson(): String = JSONObject()
+        .put("id", id ?: JSONObject.NULL)
+        .put("lookups", off == null)
+        .put("off", off?.name ?: JSONObject.NULL)
+        .put("excluded_apps", JSONArray(excludedApps.sorted()))
+        .put("lists", lists)
+        .toString()
+
+    companion object {
+        fun parse(text: String): Running = try {
+            val o = JSONObject(text)
+            val apps = o.getJSONArray("excluded_apps")
+            Running(
+                id = if (o.isNull("id")) null else o.getString("id"),
+                off = if (o.isNull("off")) null else LookupsOff.valueOf(o.getString("off")),
+                excludedApps = (0 until apps.length()).map(apps::getString).toSet(),
+                lists = o.getInt("lists"),
+            )
+        } catch (e: JSONException) {
+            Running()
+        } catch (e: IllegalArgumentException) {
+            Running()
+        }
+    }
+}

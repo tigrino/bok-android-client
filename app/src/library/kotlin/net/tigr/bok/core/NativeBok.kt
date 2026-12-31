@@ -11,16 +11,20 @@ private object NativeBok : BokCore {
     override fun check(config: String, keys: String, pki: String?) =
         Native.check(config.toByteArray(), keys.toByteArray(), pki?.toByteArray()).text().orEmpty()
 
-    override fun start(config: String, keys: String, pki: String?, tunFd: Int, logFd: Int): String? {
+    override fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String? {
         val texts = try {
-            arrayOf(config.toByteArray(), keys.toByteArray(), pki?.toByteArray())
+            arrayOf(config.toByteArray(), keys.toByteArray(), pki?.toByteArray(), names?.toByteArray())
         } catch (e: OutOfMemoryError) {
-            // The library, which would close it, is not reached.
+            // The library, which would close them, is not reached.
             ParcelFileDescriptor.adoptFd(tunFd).close()
+            if (namesFd >= 0) ParcelFileDescriptor.adoptFd(namesFd).close()
             throw e
         }
-        return Native.start(texts[0]!!, texts[1]!!, texts[2], tunFd, logFd).text()
+        return Native.startNames(texts[0]!!, texts[1]!!, texts[2], texts[3], tunFd, logFd, namesFd).text()
     }
+
+    override fun names(config: String?, pki: String?, names: String?) =
+        Native.names(config?.toByteArray(), pki?.toByteArray(), names?.toByteArray()).text().orEmpty()
 
     override fun await() = Native.await().text()
     override fun stop() = Native.stop()
@@ -46,7 +50,10 @@ private object Native {
 
     @JvmStatic external fun version(): ByteArray?
     @JvmStatic external fun check(config: ByteArray, keys: ByteArray, pki: ByteArray?): ByteArray?
-    @JvmStatic external fun start(config: ByteArray, keys: ByteArray, pki: ByteArray?, tunFd: Int, logFd: Int): ByteArray?
+    @JvmStatic external fun startNames(
+        config: ByteArray, keys: ByteArray, pki: ByteArray?, names: ByteArray?, tunFd: Int, logFd: Int, namesFd: Int,
+    ): ByteArray?
+    @JvmStatic external fun names(config: ByteArray?, pki: ByteArray?, names: ByteArray?): ByteArray?
     @JvmStatic external fun await(): ByteArray?
     @JvmStatic external fun stop()
     @JvmStatic external fun rebind()

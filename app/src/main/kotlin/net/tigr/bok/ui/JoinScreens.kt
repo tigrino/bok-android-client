@@ -98,6 +98,7 @@ fun JoinScreen(model: MainViewModel, renewalOf: String?, joinNew: () -> Unit, op
             label = { Text(stringResource(R.string.field_device_name)) }, singleLine = true,
         )
         Text(stringResource(R.string.device_name_hint), style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.device_name_letters), style = MaterialTheme.typography.bodySmall)
         if (joining.nameUnknown) ErrorText(stringResource(R.string.device_name_unknown))
         Button({ if (replaces) asking = true else joining.create(renewalOf) }, enabled = requests != null && joining.deviceNameFits && !joining.busy) {
             Text(stringResource(if (joining.busy) R.string.checking else R.string.create_request))

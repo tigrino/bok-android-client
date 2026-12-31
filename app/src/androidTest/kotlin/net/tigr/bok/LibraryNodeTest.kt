@@ -66,7 +66,7 @@ class LibraryNodeTest {
 
     private fun start(
         config: String, tunnel: Tunnel, keys: String = this.keys, pki: String? = this.pki, log: Int = -1,
-    ): String? = within(30, "start") { library.start(config, keys, pki, tunnel.give(), log) }
+    ): String? = within(30, "start") { library.startNames(config, keys, pki, null, tunnel.give(), log, -1) }
 
     /** Starts a node that has to run. */
     private fun runNode(text: String = config(), log: Int = -1): Tunnel {
@@ -214,7 +214,7 @@ class LibraryNodeTest {
     @Test
     fun invalidDescriptorsAreErrors() {
         for (number in listOf(-1, 1_000_000)) {
-            val error = within(10, "start") { library.start(config(), keys, pki, number, -1) }
+            val error = within(10, "start") { library.startNames(config(), keys, pki, null, number, -1, -1) }
             assertEquals("tun descriptor: bad file descriptor", error)
             assertEquals("stopped", state())
         }
@@ -246,10 +246,10 @@ class LibraryNodeTest {
             }
         }
         requireOnce("a refused start") { number ->
-            assertNotNull(within(30, "start") { library.start("", keys, pki, number, -1) })
+            assertNotNull(within(30, "start") { library.startNames("", keys, pki, null, number, -1, -1) })
         }
         requireOnce("a stopped node") { number ->
-            assertNull(within(30, "start") { library.start(config(), keys, pki, number, -1) })
+            assertNull(within(30, "start") { library.startNames(config(), keys, pki, null, number, -1, -1) })
             stop()
         }
     }
@@ -399,7 +399,7 @@ class LibraryNodeTest {
         val slow = config(inbound = "{port: 1-20000, proto: tcp, host: any}")
         repeat(20) {
             val tunnel = tunnel()
-            val starting = background { library.start(slow, keys, pki, tunnel.give(), -1) }
+            val starting = background { library.startNames(slow, keys, pki, null, tunnel.give(), -1, -1) }
             var seen = state()
             while (seen == "stopped" && !starting.isDone) seen = state()
             assertTrue("state $seen during a start", seen in setOf("stopped", "starting", "running"))

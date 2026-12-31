@@ -6,5 +6,7 @@ interface IControl {
     String status();
     /** The network that is connected or being connected, or null. */
     String currentId();
+    /** The connection as it was made, see Running. */
+    String running();
     String version();
 }

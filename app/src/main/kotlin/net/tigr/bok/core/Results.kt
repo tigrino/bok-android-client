@@ -7,6 +7,19 @@ import org.json.JSONObject
 
 data class Dns(val servers: List<String>, val searchDomains: List<String>, val matchDomains: List<String>)
 
+/** A name that the configuration itself gives to addresses. */
+data class FixedName(val name: String, val addresses: List<String>)
+
+/** What the network does with names. All names that end in [zone] lead into it. */
+data class Names(
+    val zone: String,
+    /** The DNS servers to set if the node answers lookups. Without any, it cannot. */
+    val servers: List<String>,
+    /** The search domains to set if the node answers lookups. */
+    val searchDomains: List<String>,
+    val hosts: List<FixedName>,
+)
+
 /** Result of the check of a network, before anything is started. */
 sealed interface CheckResult {
     data class Valid(
@@ -17,6 +30,10 @@ sealed interface CheckResult {
         val notAfter: String,
         val dns: Dns?,
         val warnings: List<String>,
+        /** Null if names are switched off in the configuration. */
+        val names: Names? = null,
+        /** The fingerprint of the certificate of this device. */
+        val fingerprint: String? = null,
     ) : CheckResult {
         /** The addresses of the device as texts, with their length. */
         val addresses get() = networks.map { "${it.address}/${it.length}" }
@@ -50,6 +67,8 @@ sealed interface CheckResult {
                         )
                     },
                     warnings = o.listOrNull("warnings").limit(MAX_WARNINGS).texts().map(::clean),
+                    names = o.objectOrNull("names")?.let(::names),
+                    fingerprint = certificate.textOrNull("fingerprint")?.let(::clean),
                 )
             }
         } catch (e: JSONException) {
@@ -58,6 +77,19 @@ sealed interface CheckResult {
             // Android's parser has no limit for nested values.
             unexpected()
         }
+
+        private fun names(o: JSONObject) = Names(
+            // More than one zone would be more than the user is asked about.
+            zone = o.getJSONArray("zones").limit(1).texts().singleOrNull()?.let(::dnsName) ?: throw JSONException("no zone"),
+            servers = o.listOrNull("servers").limit(MAX_DNS).texts().map(::address),
+            searchDomains = o.listOrNull("search_domains").limit(MAX_DNS).texts().map(::clean),
+            hosts = o.listOrNull("hosts").limit(MAX_FIXED).objects().map {
+                FixedName(
+                    it.getJSONArray("names").limit(1).texts().singleOrNull()?.let(::dnsName) ?: throw JSONException("no name"),
+                    it.getJSONArray("addrs").limit(MAX_DNS).texts().map(::address),
+                )
+            },
+        )
 
         private fun unexpected() = Invalid("internal", "unexpected answer of the library")
     }
@@ -114,6 +146,9 @@ fun enrollOf(version: String): Int? = number(version, "enroll")
 /** The version of the format of invitations in the answer of [BokCore.version], or null. */
 fun inviteOf(version: String): Int? = number(version, "invite")
 
+/** The version of the functions for names in the answer of [BokCore.version], or null. */
+fun namesOf(version: String): Int? = number(version, "names")
+
 private fun number(version: String, name: String): Int? = try {
     JSONObject(version).opt(name) as? Int
 } catch (e: JSONException) {
@@ -128,6 +163,7 @@ private const val MAX_NETWORKS = 100
 private const val MAX_ROUTES = 1000
 private const val MAX_DNS = 16
 private const val MAX_WARNINGS = 100
+private const val MAX_FIXED = 256
 
 private fun JSONArray?.limit(most: Int): JSONArray? =
     if (this != null && length() > most) throw JSONException("too many entries") else this
@@ -139,6 +175,13 @@ internal fun requireTime(text: String) {
 /** An address of a server in canonical form. */
 private fun address(text: String): String =
     (Prefix.parse("$text/128") ?: Prefix.parse("$text/32"))?.address ?: throw JSONException("not an address")
+
+private fun dnsName(text: String): String = text.takeIf(::isDnsName) ?: throw JSONException("not a DNS name")
+
+private val DNS_NAME = Regex("[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
+
+/** Whether the text is a DNS name as the library writes it. Such a name can become part of a link. */
+internal fun isDnsName(text: String) = text.length <= 253 && DNS_NAME.matches(text)
 
 /**
  * The library can quote a configuration that nobody trusts yet. Line breaks and invisible

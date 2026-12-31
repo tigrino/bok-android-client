@@ -102,7 +102,7 @@ fun ImportScreen(model: MainViewModel, home: () -> Unit, back: () -> Unit) {
 
 /**
  * Everything that a configuration takes over, or why it is refused. With [confirm], the user has to confirm
- * the most important statements one by one.
+ * the most important statements one by one. A zone that can contain public websites is always one of them.
  */
 @Composable
 fun CheckedResult(checked: Checked, confirm: Boolean = true) {
@@ -126,21 +126,18 @@ fun CheckedResult(checked: Checked, confirm: Boolean = true) {
     val takeover = checked.takeover ?: return
     Text(stringResource(R.string.carries, takeover.routes.joinToString()))
     val allTraffic = takeover.allTraffic
-    val servers = takeover.dnsServers
     if (allTraffic) {
         Statement(confirm, stringResource(R.string.all_traffic), checked.trafficConfirmed) { checked.trafficConfirmed = it }
         Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
     }
-    if (servers.isNotEmpty()) {
-        Statement(confirm, stringResource(R.string.own_dns, servers.joinToString()), checked.dnsConfirmed) { checked.dnsConfirmed = it }
-    }
-    DnsWarning(allTraffic && servers.isEmpty(), takeover.dnsOutside)
+    NamesStatements(checked, result, confirm)
+    DnsWarning(allTraffic && takeover.dnsServers.isEmpty(), takeover.dnsOutside)
     val domains = result.dns?.searchDomains.orEmpty()
     if (domains.isNotEmpty()) Text(stringResource(R.string.search_domains, domains.joinToString()))
 }
 
 @Composable
-private fun Statement(confirm: Boolean, text: String, checked: Boolean, change: (Boolean) -> Unit) =
+fun Statement(confirm: Boolean, text: String, checked: Boolean, change: (Boolean) -> Unit) =
     if (confirm) Confirmation(text, checked, change) else Text(text, style = MaterialTheme.typography.titleSmall)
 
 @Composable

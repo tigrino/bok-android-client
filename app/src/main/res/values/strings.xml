@@ -93,6 +93,14 @@
     <string name="all_traffic">All internet traffic of this device goes through this network</string>
     <string name="all_traffic_hint">If the VPN ends, traffic uses the normal connection again. To prevent this, switch on \"Block connections without VPN\" in Android\'s VPN settings.</string>
     <string name="own_dns">All name lookups go to %1$s</string>
+    <string name="own_dns_domains">Names in %1$s are looked up by %2$s</string>
+    <string name="zone">Names that end in .%1$s lead into this network</string>
+    <string name="public_zone">All names in %1$s, also those of public websites, lead into this network</string>
+    <string name="fixed_names">Fixed names:\n%1$s</string>
+    <string name="names_provider">Names such as nas.%1$s do not work, because this device uses the private DNS provider %2$s. Addresses work. For names, set Private DNS to Automatic in Android\'s network settings. Your other lookups are then encrypted only where the network supports it.</string>
+    <string name="names_possible">This network can use names.</string>
+    <string name="use_names">Use names</string>
+    <string name="names_no_servers">This network cannot look up names. Ask your administrator.</string>
     <string name="dns_outside">These DNS servers are outside this network, so lookups leave the VPN: %1$s</string>
     <string name="search_domains">Search domains: %1$s</string>
     <string name="carries">Goes through this network: %1$s</string>
@@ -159,6 +167,7 @@
     <string name="request_changed">This request was discarded or replaced meanwhile. Nothing was stored.</string>
     <string name="field_device_name">Name for this device</string>
     <string name="device_name_hint">The administrator and the other devices in the network see this name. 1 to 64 characters.</string>
+    <string name="device_name_letters">Only letters, digits and hyphens lead to a name that others can use.</string>
     <string name="device_name_unknown">The present name cannot be read from the certificate, perhaps because it has expired. Rules of the network can depend on the name. Ask your administrator which name to use.</string>
     <string name="device_name_refused">This name is not allowed. Use 1 to 64 characters and no invisible ones.</string>
     <string name="create_request">Create request</string>
@@ -217,6 +226,23 @@
 
     <string name="devices">Devices</string>
     <string name="no_devices">No connections yet. Devices appear when they exchange data.</string>
+    <string name="names_from_lighthouse">The names come from the lighthouse when you are connected.</string>
+    <string name="network_without_names">This network has no names.</string>
+    <string name="this_device">this device</string>
+    <string name="copy_name">Copy name</string>
+    <string name="copy_address">Copy address</string>
+    <string name="open_in_browser">Open in browser</string>
+    <string name="browser_connect_first">To open it in the browser, connect first.</string>
+    <string name="browser_none">No default browser is set. Copy the name instead.</string>
+    <string name="browser_outside">%1$s is left out of the VPN. Change it under Apps outside the VPN, and connect again.</string>
+    <string name="device_expired">The certificate of this device has expired. Ask your administrator.</string>
+    <string name="device_address">This device has no address in your network. Ask your administrator.</string>
+    <string name="device_replaced">Another device has the address of this one now.</string>
+    <string name="device_characters">The name contains characters that are not possible here, so only its address works.</string>
+    <string name="device_reserved">This name has a special meaning, so only the address works.</string>
+    <string name="device_dots">The ending of this name does not belong to this network, so only the address works.</string>
+    <string name="device_ambiguous">Several devices have this name, so only the address works. Ask your administrator.</string>
+    <string name="device_no_name">This device has no usable name, only the address works.</string>
     <string name="peer_pending">connecting</string>
     <string name="peer_direct">direct</string>
     <string name="peer_unknown">path unknown</string>

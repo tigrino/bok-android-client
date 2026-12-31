@@ -67,10 +67,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.tigr.bok.R
+import net.tigr.bok.core.Device
 import net.tigr.bok.core.Expiry
 import net.tigr.bok.core.Health
-import net.tigr.bok.core.Peer
 import net.tigr.bok.core.Prefix
+import net.tigr.bok.core.devices
 import net.tigr.bok.core.expiry
 import net.tigr.bok.core.uncovered
 import net.tigr.bok.data.RequestListing
@@ -174,6 +175,7 @@ fun HomeScreen(model: MainViewModel, connect: (String) -> Unit, renew: (String) 
                         Column(Modifier.weight(1f)) {
                             Text(network.name, style = MaterialTheme.typography.titleMedium)
                             Text(healthText(if (current) connection.health else Health.OFF))
+                            NamesNotice(connection, network) { open("network:" + network.id) }
                             CertificateHint(network) { renew(network.id) }
                         }
                         NetworkSwitch(network, current, connect, model::disconnect)
@@ -195,6 +197,21 @@ fun NetworkScreen(
     val connection = model.connection
     val current = connection.id == network.id
     var deleting by remember { mutableStateOf(false) }
+    var details by remember(network.id) { mutableStateOf<Details?>(null) }
+    var asking by remember { mutableStateOf<Checked?>(null) }
+    var selected by remember { mutableStateOf<Device?>(null) }
+    LaunchedEffect(network, connection.running.lists) { model.details(network.id)?.let { details = it } }
+    val status = connection.status
+    val devices = remember(details, status, current) {
+        devices(details?.hosts.orEmpty(), if (current) status.peers else emptyList(), network.addresses.orEmpty().map { it.substringBefore('/') })
+    }
+    asking?.let { checked ->
+        UseNamesQuestion(checked) { yes ->
+            asking = null
+            if (yes) model.useNames(network.id, checked)
+        }
+    }
+    selected?.let { DeviceDialog(model, network, it) { selected = null } }
     Page(network.name, back) { inner ->
         LazyColumn(Modifier.fillMaxSize().padding(inner)) {
             item {
@@ -206,24 +223,41 @@ fun NetworkScreen(
                 )
                 Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
                     connection.problem?.takeIf { it.id == network.id }?.let { ErrorText(it.text) }
+                    NamesNotice(connection, network) { asking = details?.offer }
+                    // Otherwise the notice offers it.
+                    if (!current) details?.offer?.let { offer ->
+                        Text(stringResource(R.string.names_possible))
+                        TextButton({ asking = offer }) { Text(stringResource(R.string.use_names)) }
+                    }
                     CertificateHint(network, renew)
                     if (network.allTraffic) {
                         Text(stringResource(R.string.all_traffic))
                         Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
                     }
                     Text(stringResource(R.string.carries, network.routes.joinToString()))
-                    if (network.dnsServers.isNotEmpty()) Text(stringResource(R.string.own_dns, network.dnsServers.joinToString()))
+                    network.agreed?.zone?.let { Text(stringResource(R.string.zone, it)) }
+                    // With a fixed provider for Private DNS, these servers are not used.
+                    if (network.dnsServers.isNotEmpty() && connection.provider == null) {
+                        val lookups = current && connection.running.off == null
+                        Text(dnsText(network.dnsServers, if (lookups) network.agreed?.matchDomains.orEmpty() else emptyList()))
+                    }
                     val outside = remember(network) { uncovered(network.dnsServers, network.routes.mapNotNull(Prefix::parse)) }
                     DnsWarning(network.allTraffic && network.dnsServers.isEmpty(), outside)
                 }
             }
-            if (current) {
-                item { Heading(stringResource(R.string.devices)) }
-                if (connection.status.peers.isEmpty()) item {
-                    Text(stringResource(R.string.no_devices), Modifier.padding(horizontal = 16.dp))
+            item {
+                Heading(stringResource(R.string.devices))
+                details?.let { known ->
+                    val text = when {
+                        !known.hasNames -> R.string.network_without_names
+                        known.hosts.isNullOrEmpty() -> R.string.names_from_lighthouse
+                        else -> null
+                    }
+                    text?.let { Text(stringResource(it), Modifier.padding(horizontal = 16.dp)) }
                 }
-                items(connection.status.peers) { PeerItem(it) }
+                if (current && devices.isEmpty()) Text(stringResource(R.string.no_devices), Modifier.padding(horizontal = 16.dp))
             }
+            items(devices) { device -> DeviceItem(device) { selected = device } }
             item {
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.renew)) },
@@ -313,24 +347,6 @@ private fun CertificateHint(network: Summary, renew: () -> Unit) {
 @Composable
 private fun Heading(text: String) =
     Text(text, Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp), style = MaterialTheme.typography.titleSmall)
-
-@Composable
-private fun PeerItem(peer: Peer) {
-    val path = stringResource(
-        when {
-            peer.pending -> R.string.peer_pending
-            peer.remote != null -> R.string.peer_direct
-            peer.relayed -> R.string.peer_relayed
-            else -> R.string.peer_unknown
-        }
-    )
-    val kind = if (peer.lighthouse) stringResource(R.string.peer_lighthouse) + ", " else ""
-    ListItem(
-        headlineContent = { Text(peer.name ?: peer.addresses.firstOrNull().orEmpty()) },
-        supportingContent = { Text(peer.addresses.joinToString()) },
-        trailingContent = { Text(kind + path) },
-    )
-}
 
 @Composable
 fun AppsScreen(network: Summary, change: (String, Boolean) -> Unit, back: () -> Unit) {
