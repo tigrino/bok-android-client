@@ -101,6 +101,19 @@ class WishTest {
         assertEquals(idA, wish().id)
     }
 
+    /** Section 15.5: another version of the network does not inherit the crashes, but is still to be connected. */
+    @Test
+    fun crashesCanBeForgottenAlone() {
+        wish().forgetCrashes()
+        assertNull("without a wish", wish().id)
+        wish().set(idA, "first")
+        for (i in 0L..3L) wish().nextAttempt(now + i)
+        wish().forgetCrashes()
+        assertEquals(idA, wish().id)
+        assertEquals(listOf<Long?>(0L, 1_000L), List(2) { wish().nextAttempt(now + 4 + it) })
+        assertEquals(idA, wish().id)
+    }
+
     @Test
     fun readerSeesTheOldOrTheNewContent() {
         wish().set(idA)

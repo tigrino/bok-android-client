@@ -51,7 +51,7 @@ class Notifications(private val context: Context) {
     /** An update of a network needs a decision. The name of the network is not mentioned. Without [aloud], it only appears in the list. */
     fun question(aloud: Boolean) = manager.notify(
         QUESTION,
-        plain(if (aloud) PROBLEMS else CONNECTION).setContentText(context.getString(R.string.question)).setContentIntent(openApp(context)).setAutoCancel(true).build(),
+        plain(if (aloud) PROBLEMS else CONNECTION).setContentText(context.getString(R.string.question)).setContentIntent(openQuestion(context)).setAutoCancel(true).build(),
     )
 
     fun noQuestion() = manager.cancel(QUESTION)
@@ -73,6 +73,10 @@ class Notifications(private val context: Context) {
         private const val QUESTION = 3
         private const val CONNECTION = "connection"
         private const val PROBLEMS = "problems"
+
+        private fun openQuestion(context: Context): PendingIntent = PendingIntent.getActivity(
+            context, 0, Intent().setClassName(context, MainActivity.QUESTION), PendingIntent.FLAG_IMMUTABLE,
+        )
 
         fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,

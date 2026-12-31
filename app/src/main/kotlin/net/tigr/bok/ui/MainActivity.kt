@@ -1,6 +1,7 @@
 package net.tigr.bok.ui
 
 import android.Manifest
+import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -65,8 +66,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Nothing else of an intent is ever read, because every app can send one to this activity, except by this name. */
+    private fun started(intent: Intent?) {
+        if (intent?.component?.className == QUESTION) model.questionWanted = true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        started(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) started(intent)
         enableEdgeToEdge()
         // No field of this app is of use to a password manager, and some contain keys.
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -97,6 +109,12 @@ class MainActivity : ComponentActivity() {
                 }
                 fun home() = go("home")
                 fun renew(id: String) = go(if (requested(id)) "request:$id" else "renew:$id")
+                val question = model.question
+                if (model.questionWanted && question != null && model.listing != null) LaunchedEffect(question) {
+                    model.questionWanted = false
+                    // On the other pages, the user would lose what they have begun.
+                    if (place == "home" || place == "log" || place.startsWith("network:") || place.startsWith("apps:")) go("question:" + question.id)
+                }
                 BackHandler(place != "home") { back() }
                 when {
                     place == "import" -> ImportScreen(model, ::home, ::back)
@@ -129,6 +147,11 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("wanted", wanted)
+    }
+
+    companion object {
+        /** The name of this activity in the manifest that only this app can use. */
+        const val QUESTION = "net.tigr.bok.ui.QuestionEntry"
     }
 }
 

@@ -36,7 +36,7 @@ accessibility service that the user has switched on. Section 12 lists the remain
 
 ### Rules
 
-- `PendingIntent`s are explicit and immutable. `MainActivity` ignores the content of intents.
+- `PendingIntent`s are explicit and immutable. `MainActivity` ignores the content of intents. Only the name under which it was started counts: the notification of a question (section 15.3) uses one that no other app can use.
 - `VpnService.Builder.allowBypass` is never called.
 - The lock screen shows that a VPN is active or has ended, not the name of the network and no reason.
 - Libraries are open source, and their checksums are recorded for Gradle. The Bok library is a
@@ -1224,7 +1224,8 @@ fun differences(present: CheckResult.Valid, next: CheckResult.Valid): Difference
 | `OFF` | waits without a question | waits without a question |
 
 - **An update waits in the memory of `:vpn`** until the node ends, because the library delivers it only once in each run. After the next start it is delivered again. A newer one replaces it. If the user changes the choice, the table is applied again to an update that waits. It is never stored before it is taken over.
-- **A question** is a notification "New settings are waiting for your decision", without the name of the network, and a card on the home screen and on the page of the network. It leads to a page with the time of the update, the differences as "until now" and "new", the
+- **A question** is a notification "New settings are waiting for your decision", without the name of the network, and a card on the home screen and on the page of the network. Both lead to a page. The notification does so only if the user would not lose anything
+  on the present page, otherwise it just opens the app. The page shows the time of the update, the differences as "until now" and "new", the
   statements and check boxes of sections 8.1 and 13.2 for what is new, and *Use* and *Decline*. Without differences the page says that routes, name servers and the ending of the names stay the same, and that other settings can have changed.
 - **Once for each update.** While a question is open, `report` is `ASKING` with its time, and this is stored. If that is not what was stored before, the notification comes with a sound. Otherwise, after a new start, it only appears again without one. It is removed when the question is gone.
 - **An answer names both versions,** the update and the one in use with which it was compared, by their times. If one of them is not the present one any more, the answer has no effect, and the page shows the present question or closes. The screens never get keys, only times and differences.

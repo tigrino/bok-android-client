@@ -118,6 +118,10 @@ fun QuestionScreen(network: Summary, question: UpdateQuestion, answer: (Boolean)
         DnsWarning((differences.allTraffic?.next ?: network.allTraffic) && used.isEmpty(), uncovered(used, routes.mapNotNull(Prefix::parse)))
     }
     if (zone != null) Confirmation(stringResource(R.string.public_zone, zone), zoneConfirmed) { zoneConfirmed = it }
+    differences.zone?.next?.let { name ->
+        if (zone == null) Text(stringResource(R.string.zone, name))
+        Text(stringResource(R.string.bare_names, name), style = MaterialTheme.typography.bodySmall)
+    }
     val confirmed = (differences.allTraffic?.next != true || trafficConfirmed) && (servers.isEmpty() || dnsConfirmed) && (zone == null || zoneConfirmed)
     Button({ answer(true) }, Modifier.fillMaxWidth(), enabled = confirmed) { Text(stringResource(R.string.use_settings)) }
     OutlinedButton({ answer(false) }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.decline)) }

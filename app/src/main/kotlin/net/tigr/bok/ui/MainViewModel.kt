@@ -179,6 +179,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     var version by mutableStateOf("")
         private set
 
+    /** The notification about it was tapped. */
+    var questionWanted by mutableStateOf(false)
+
     /** An update of the connected network that waits for a decision. */
     var question by mutableStateOf<UpdateQuestion?>(null)
         private set

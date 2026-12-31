@@ -95,6 +95,7 @@ class LibraryTest {
             names = Names("bok", listOf("10.20.30.1"), listOf("bok"), emptyList()),
             fingerprint = result.fingerprint,
             groups = NO_GROUPS,
+            updates = false,
         )
         assertEquals(expected, result)
         assertTrue("${result.fingerprint}", Regex("[0-9a-f]{64}").matches(result.fingerprint.orEmpty()))

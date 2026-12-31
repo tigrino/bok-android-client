@@ -56,6 +56,12 @@
             </intent-filter>
         </activity>
 
+        <!-- For the notification of a question about an update. Only this app can start it, so the activity may trust its name. -->
+        <activity-alias
+            android:name=".ui.QuestionEntry"
+            android:exported="false"
+            android:targetActivity=".ui.MainActivity" />
+
         <!-- The process of the node. A crash of the library there leaves the screens alone.
              Lint does not know that a confirmed VPN app may use systemExempted. -->
         <service

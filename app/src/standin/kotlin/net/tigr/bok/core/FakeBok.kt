@@ -2,12 +2,15 @@ package net.tigr.bok.core
 
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.Log
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
@@ -20,7 +23,8 @@ import org.json.JSONObject
 
 // MOCK-UP, only in the build type "standin". It stands in for the Bok library in the tests of
 // test/device/run.py, which need crashes and delays at a chosen moment. It carries no traffic.
-// Lines of the configuration that begin with # control it.
+// Lines of the configuration that begin with # control it. The same lines in the file files/bok-standin of the app control every
+// configuration in :vpn, and are read again and again while a node runs. They come before those of the configuration.
 // TODO: delete it together with the build type when these tests can do without it.
 fun createBok(): BokCore = FakeBok()
 
@@ -42,6 +46,13 @@ private class FakeBok : BokCore {
 
         @Volatile
         var began = false
+
+        /** From the last updateBegin. */
+        @Volatile
+        var ask = false
+
+        @Volatile
+        var seen: String? = null
     }
 
     private var node: Node? = null
@@ -50,8 +61,17 @@ private class FakeBok : BokCore {
     /** The node that was the last to run. */
     private var lastNode: Node? = null
 
+    private fun lines(config: String): List<String> {
+        val more = try {
+            if (isolated) emptyList() else control.readText().lines()
+        } catch (ignored: IOException) {  // Usually it does not exist.
+            emptyList()
+        }
+        return more + config.lines()
+    }
+
     private fun instruction(config: String, name: String): String? =
-        config.lines().firstOrNull { it.startsWith("#$name ") }?.substringAfter(' ')
+        lines(config).firstOrNull { it.startsWith("#$name ") }?.substringAfter(' ')
 
     private fun crash(config: String, call: String) {
         if (instruction(config, "crash")?.trim() == call) Process.killProcess(Process.myPid())
@@ -59,6 +79,8 @@ private class FakeBok : BokCore {
 
     // Android has a function for this only from version 9 on.
     private val isolated = Process.myUid() % 100_000 >= 99_000
+
+    private val control = File("/data/data/net.tigr.bok/files/bok-standin")
 
     override fun version() = """{"bok":"stand-in","nebula":"none","interface":${BokCore.INTERFACE},"enroll":${BokCore.ENROLL},"invite":${BokCore.INVITE},"names":${BokCore.NAMES},"update":${BokCore.UPDATE}}"""
 
@@ -258,6 +280,8 @@ private class FakeBok : BokCore {
     }
 
     override fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String? {
+        // The time keeps Android from joining equal lines.
+        Log.i(TAG, "startNames mark=${instruction(config, "mark")?.trim()} at=${SystemClock.elapsedRealtimeNanos()}")
         crash(config, "start")
         val socket = if (namesFd >= 0) ParcelFileDescriptor.adoptFd(namesFd) else null
         val new = Node(ParcelFileDescriptor.adoptFd(tunFd), socket, instruction(config, "status") ?: STATUS, config)
@@ -295,6 +319,12 @@ private class FakeBok : BokCore {
                 new.end.complete(reason)
             }
         }
+        seconds(config, "die-after")?.let {
+            thread(isDaemon = true) {
+                Thread.sleep(it)
+                if (!new.end.isDone) Process.killProcess(Process.myPid())
+            }
+        }
         return null
     }
 
@@ -323,32 +353,51 @@ private class FakeBok : BokCore {
     override fun rebind() = Unit
 
     // MOCK-UP of the updates. These lines control a node after the first updateBegin:
+    //     #mark TEXT              a name for this version, in the log of each start
     //     #reached SECONDS        a lighthouse answers after this time. Without the line, none ever does
-    //     #update SECONDS JSON    the event "update" with these fields follows this time after the start of the node, but never before
-    //                             "reached". Nothing comes if its "created" is not later than "seen", or if ask is false. May be repeated
-    // Each call is written to the log of Android with the tag BokStandin, without the content of the settings.
+    //     #update SECONDS JSON    the event "update" with these fields follows this time after the first updateBegin, but never before
+    //                             "reached". Nothing comes while its "created" is not later than "seen", or while ask is false. Each
+    //                             line has an effect once in a run. May be repeated
+    //     #event SECONDS TEXT     the same with any text and without the conditions, for texts that cannot be read
+    //     #die-after SECONDS      the process dies this time after the start of the node
+    // Each start and each call is written to the log of Android with the tag BokStandin, without the content of the settings.
     override fun updateBegin(used: String?, seen: String?, ask: Boolean, problem: String?, problemWith: String?): String? {
-        Log.i("BokStandin", "updateBegin used=$used seen=$seen ask=$ask problem=$problem with=$problemWith")
+        Log.i(TAG, "updateBegin used=$used seen=$seen ask=$ask problem=$problem with=$problemWith at=${SystemClock.elapsedRealtimeNanos()}")
         val node = synchronized(this) { node }?.takeIf { it.started } ?: return "no node with names is running"
+        node.ask = ask
+        node.seen = seen
         if (node.began) return null
         node.began = true
-        val lines = node.config.lines()
-        val reached = lines.firstOrNull { it.startsWith("#reached ") }?.substringAfter(' ')?.trim()?.toLong() ?: return null
-        thread(isDaemon = true) {
-            Thread.sleep(reached * 1000)
-            node.events.put("""{"event":"reached"}""")
-        }
-        if (!ask) return null
-        for (line in lines.filter { it.startsWith("#update ") }) {
-            val (seconds, fields) = line.removePrefix("#update ").split(' ', limit = 2)
-            val event = JSONObject(fields).put("event", "update")
-            if (seen != null && Instant.parse(event.getString("created")) <= Instant.parse(seen)) continue
-            thread(isDaemon = true) {
-                Thread.sleep(maxOf(seconds.toLong(), reached) * 1000 + 100)
-                node.events.put(event.toString())
-            }
-        }
+        thread(isDaemon = true) { sendEvents(node) }
         return null
+    }
+
+    private fun sendEvents(node: Node) {
+        val begin = SystemClock.elapsedRealtime()
+        fun passed(seconds: String) = SystemClock.elapsedRealtime() - begin >= seconds.trim().toLong() * 1000
+        val sent = mutableSetOf<String>()
+        var reached = false
+        while (!node.end.isDone) {
+            if (!reached) {
+                reached = instruction(node.config, "reached")?.let { passed(it) } ?: false
+                if (reached) node.events.put("""{"event":"reached"}""")
+            } else {
+                for (line in lines(node.config).filter { it.startsWith("#update ") || it.startsWith("#event ") }) {
+                    val (kind, seconds, content) = line.split(' ', limit = 3)
+                    if (line in sent || !passed(seconds)) continue
+                    if (kind == "#event") {
+                        node.events.put(content)
+                    } else {
+                        val event = JSONObject(content).put("event", "update")
+                        val seen = node.seen
+                        if (!node.ask || seen != null && Instant.parse(event.getString("created")) <= Instant.parse(seen)) continue
+                        node.events.put(event.toString())
+                    }
+                    sent += line
+                }
+            }
+            Thread.sleep(200)
+        }
     }
 
     override fun updateWait(): String? {
@@ -365,6 +414,7 @@ private class FakeBok : BokCore {
     }
 
     private companion object {
+        const val TAG = "BokStandin"
         const val PREFIX = "boknames1:"
 
         const val STATUS = """{"state":"running","peers":[

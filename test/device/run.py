@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Tests of the installed app of the build type "standin" from outside: as a user of the screens,
-and as an observer of the device. They follow doc/DESIGN.md, sections 5, 6, 8, 9, 13 and 14.
+and as an observer of the device. They follow doc/DESIGN.md, sections 5, 6, 8, 9 and 13 to 15.
 
     run.py SERIAL             the usual tests
     run.py SERIAL --all       also the slower and less important ones
-    run.py SERIAL --reboot    also always-on VPN after a restart of the device
+    run.py SERIAL --reboot    also always-on VPN after a restart of the device, twice
     run.py SERIAL NAME...     only these tests
     run.py --list             names of the tests
 
@@ -17,11 +17,13 @@ each test. Invitations are files in Download, which are opened with Android's fi
 deleted at the end. Reading them with the camera is not tested.
 
 The tests of names change the Private DNS of the device and its browsers, and restore them. They need
-a network connection of the device, but no server has to answer.
+a network connection of the device, but no server has to answer. Some tests of updates of a network switch WLAN and mobile data off
+and on again. Such updates come from the file files/bok-standin of the app, which plays the lighthouse, see FakeBok.kt.
 """
 
 import argparse
 import base64
+import collections
 import json
 import os
 import re
@@ -104,7 +106,7 @@ def names_of(zone="bok", servers=("10.20.30.1",), search=None, **hosts):
             "hosts": [{"names": ["%s.%s" % (name, zone)], "addrs": [address]} for name, address in hosts.items()]}
 
 
-def check_line(word, routes, dns=(), mtu=1300, names=None, groups=None, cut=False):
+def check_line(word, routes, dns=(), mtu=1300, names=None, groups=None, cut=False, updates=None):
     """An instruction for the stand-in, with a result like its default but for these values. dns: servers, or the whole field.
     Without groups, the result is that of a library before 1.2.0."""
     result = {
@@ -120,6 +122,8 @@ def check_line(word, routes, dns=(), mtu=1300, names=None, groups=None, cut=Fals
         result["certificate"]["fingerprint"] = FINGERPRINT
     if groups is not None:
         result["certificate"].update(groups=groups, groups_cut=cut)
+    if updates is not None:
+        result["updates"] = updates
     return "#%s %s" % (word, json.dumps(result, separators=(",", ":")))
 
 
@@ -298,6 +302,63 @@ def invitation(*lines, password=PASSWORD, ca=FOREIGN_CA, **fields):
 
 # In the middle of the year, so that the time zone of the device does not matter.
 INVITED_LINE = device_line("invited-phone", INVITED.address, ["192.0.2.0/24"]).replace("2030-01-01", "2030-06-15")
+
+
+# Updates of a network, section 15. "Update" is no word of the screens, and neither is it one of the names of these networks.
+
+QUESTION = "New settings are waiting for your decision"
+QUESTION_TIME = "New settings from your administrator, made on"
+QUESTION_SAME = "Routes, name servers and the ending of the names stay the same"
+NOT_ALL_TRAFFIC = "Not all internet traffic of this device goes through this network any more"
+UNTIL_NOW = "Until now:"
+NEW = "New:"
+USE = "Use"
+DECLINE = "Decline"
+CHOICE = "New settings from the administrator"
+AUTOMATIC = "Use automatically"
+ASK_FIRST = "Ask me first"
+NO_FETCH = "Do not fetch"
+FETCHES = "This network gets new settings from its administrator by itself"
+SETTINGS_FROM = "Settings from"
+DID_NOT_WORK = "did not work. The previous ones are in use"
+LIGHTHOUSES_CHANGED = "The lighthouses were changed on"
+AUTHORITY_CHANGED = "The authority of this network was changed on"
+MEANWHILE = "The network has got new settings from its administrator meanwhile"
+CRASHED_REPEATEDLY = "It has crashed repeatedly"
+
+FETCHING = Net("net-fetching", [])
+FETCHING_CA = "ca of the fetching network"  # Of its own, so that the invitation never fits to another network.
+STANDIN_FILE = "files/bok-standin"
+TAG = "BokStandin"
+OTHER_ROUTE = "198.51.100.0/24"
+
+
+def made(year):
+    """The time of settings. In the middle of a year that is nowhere else on the screens, also not in the time of the device."""
+    return "%d-06-15T12:00:00Z" % year
+
+
+OLD, NEWER, NEWEST = made(2041), made(2042), made(2043)
+
+
+def settings(mark, *lines, reached=True, routes=("192.0.2.0/24",), names=None, **result):
+    """Lines of a configuration that fetches updates. mark: its name in the log of the stand-in, reached: a lighthouse answers at once."""
+    line = check_line("check", routes, names=names or names_of(), updates=True, **result)
+    return [line, "#mark " + mark, *(["#reached 0"] if reached else []), *lines]
+
+
+def pki_of(ca=FETCHING_CA, key="stand-in key"):
+    return {"ca": ca, "cert": "stand-in cert", "key": key}
+
+
+def update(created, lines, changed=(), **fields):
+    """An instruction for the stand-in: the lighthouse has these settings. A node that runs gets them as soon as it reaches it."""
+    return "#update 0 " + json.dumps({"created": created, "changed": list(changed), "config": "\n".join(["bok: {}", *lines, ""]),
+                                      "keys": "bok1:standin\n", "pki": pki_of(), **fields}, separators=(",", ":"))
+
+
+# A call of updateBegin: the time of the settings that run, the time that needs no attention, the choice, and the report. None for null.
+Begin = collections.namedtuple("Begin", "used seen ask problem about")
 
 
 def bare(code):
@@ -518,6 +579,30 @@ class Device:
         present = [read(text) for text in re.findall(r"Intent \{([^}]*)\}", self.shell("dumpsys activity activities"))]
         return [(uid, *found) for uid, found in starts if found], [found for found in present if found]
 
+    # Networks of the device itself
+
+    def default_network(self):
+        """The number of the network that Android uses now, or None. The VPN of the app does not count."""
+        found = re.search(r"^\s*Active default network: (\d+)", self.shell("dumpsys connectivity"), re.M)
+        return found.group(1) if found else None
+
+    def change_network(self):
+        """Switches the radios off and on again. For Android, the same WLAN is another network after that."""
+        radios = [radio for radio, setting in (("wifi", "wifi_on"), ("data", "mobile_data"))
+                  if self.shell("settings get global " + setting) not in ("0", "null")]
+        before = self.default_network()
+        if not radios or not before:
+            raise Skip("the device has no network that can be switched off")
+        try:
+            self.shell("; ".join("svc %s disable" % radio for radio in radios))
+            wait_until(lambda: self.default_network() is None, 20, "the device has no network")
+        finally:
+            self.shell("; ".join("svc %s enable" % radio for radio in radios))
+            wait_until(lambda: self.default_network() not in (None, before), 60, "the device has another network")
+
+    def clock(self):
+        return int(self.shell("date +%s"))
+
     # Notifications
 
     def notifications(self):
@@ -723,6 +808,7 @@ class App:
         self.broken = {}       # name of a network whose import failed -> reason
         self.keyboards = None  # input methods that were switched off
         self.sent = 0          # files for the file chooser
+        self.logs = 0          # marks in the log of Android
 
     def files(self):
         return set(self.device.as_app("find no_backup -type f 2>/dev/null").splitlines())
@@ -739,7 +825,7 @@ class App:
         One always stays, because the app may create a new key if no network is stored, and the copy needs the old one."""
         self.stop()
         copy = "; cp -R %s no_backup" % BASE if self.stored else ""
-        self.device.as_app("rm -rf no_backup" + copy)
+        self.device.as_app("rm -rf no_backup %s" % STANDIN_FILE + copy)
         if nets and self.stored:
             wanted = {net.name for net in nets if net} & set(self.stored) or {next(iter(self.stored))}
             others = [shlex.quote(file) for name, file in self.stored.items() if name not in wanted]
@@ -1218,6 +1304,148 @@ class App:
         self.press("Back")
         self.seek(lambda s: s.button("Apps outside the VPN"), "the page of the network")
 
+    # Updates of a network
+
+    def with_fetching(self, *others):
+        """Like with_networks, with a network that fetches updates. It comes from an invitation, because an import has no time. What the
+        stand-in logs is only counted from here on."""
+        if FETCHING.name in self.broken:
+            raise Fail("the invitation to the network that fetches updates has failed: " + self.broken[FETCHING.name])
+        if FETCHING.name not in self.stored:
+            screen = self.with_networks(*others)
+            try:
+                before = self.ids()
+                self.invited(screen, invitation(*settings("old"), ca=FETCHING_CA, network=FETCHING.name, created=OLD))
+                self.press("Join")
+                wait_until(lambda: self.device.tun(FETCHING.address), 15, "the tun device of the network that fetches updates")
+                self.leave()
+                screen = self.device.wait_screen(lambda s: s.has(FETCHING.name) and s.toggle(FETCHING.name).checked, 10,
+                                                 "the network that fetches updates is on")
+                self.switch(FETCHING, False, screen)
+                self.wait_no_tun()
+                wait_until(lambda: not self.wish(), 5, "the wish is deleted")
+                new = self.ids() - before
+                check(len(new) == 1, "the invitation left these files: %s" % sorted(new))
+            except Fail as error:
+                self.broken[FETCHING.name] = str(error)
+                raise
+            self.stored[FETCHING.name] = new.pop()
+            self.keep()
+        screen = self.with_networks(FETCHING, *others)
+        self.logs += 1
+        self.device.shell("log -t %s begin-%d-%d" % (TAG, os.getpid(), self.logs))
+        return screen
+
+    def tell(self, *lines):
+        """Replaces the lines that the stand-in reads while it runs. They have to be there as a whole at any time."""
+        text = base64.b64encode("\n".join(lines).encode()).decode()
+        self.device.as_app("mkdir -p files; echo %s | base64 -d > %s.new; mv %s.new %s" % (text, *[STANDIN_FILE] * 3))
+
+    def log(self):
+        """What the stand-in has logged since the test has begun, or since a restart of the device."""
+        lines = self.device.shell("logcat -d -b main -v brief -s %s" % TAG, timeout=60).splitlines()
+        mark = "begin-%d-%d" % (os.getpid(), self.logs)
+        begin = max((number for number, line in enumerate(lines) if line.rstrip().endswith(mark)), default=-1)
+        return lines[begin + 1:]
+
+    def starts(self, mark):
+        """How often the library was called to start the settings with this mark."""
+        return sum("startNames mark=%s " % mark in line for line in self.log())
+
+    def begins(self, **wanted):
+        """The calls of updateBegin with these values, the last one at the end."""
+        calls = []
+        for line in self.log():
+            found = re.search(r"updateBegin used=(\S+) seen=(\S+) ask=(\S+) problem=(\S+) with=(\S+)", line)
+            if found:
+                used, seen, ask, problem, about = (None if value == "null" else value for value in found.groups())
+                calls.append(Begin(used, seen, ask == "true", problem, about))
+        return [call for call in calls if all(getattr(call, name) == value for name, value in wanted.items())]
+
+    def runs(self, seconds, what, **wanted):
+        """Waits until the last call of updateBegin has these values, and returns it."""
+        def look():
+            calls = self.begins()
+            return calls[-1] if calls and all(getattr(calls[-1], name) == value for name, value in wanted.items()) else None
+
+        try:
+            return wait_until(look, seconds, what)
+        except Fail as error:
+            raise Fail("%s. The last calls of updateBegin: %s" % (error, "; ".join(map(str, self.begins()[-4:])))) from None
+
+    def fetch(self, *lines, screen=None, others=()):
+        """Connects the network while the lighthouse has these lines."""
+        screen = screen or self.with_fetching(*others)
+        self.tell(*lines)
+        self.connect(FETCHING, screen)
+
+    def fetch_new(self, *lines, others=(), **settings_of):
+        """Connects the network, and waits until the settings of an update without a question run. lines: added to them."""
+        self.fetch(update(NEWER, settings("new", *lines, **settings_of), ["lighthouses"]), others=others)
+        return self.runs(20, "the new settings run", used=NEWER)
+
+    def kill_versions(self, times=1):
+        """Kills the VPN process so many times, and waits after each until the next node runs."""
+        for number in range(1, times + 1):
+            self.wait_guarded()
+            before = len(self.begins())
+            self.crash()
+            wait_until(lambda: len(self.begins()) > before, 25, "a new start after crash %d" % number)
+
+    def fell_back(self, seconds, why):
+        """Waits until the previous settings have run again. They lead to the new ones again at once, so this can be over already."""
+        try:
+            wait_until(lambda: self.begins(used=OLD, problem=why, about=NEWER), seconds, "the previous settings run again: " + why)
+        except Fail as error:
+            raise Fail("%s. The last calls of updateBegin: %s" % (error, "; ".join(map(str, self.begins()[-4:])))) from None
+
+    def rests(self, seconds, rounds=2, tries=3):
+        """Waits until the new settings have failed so often that the previous ones stay in use."""
+        def look():
+            calls = self.begins()
+            return self.starts("new") == rounds * tries and calls and calls[-1].used == OLD
+
+        wait_until(look, seconds, "the previous settings run after %d attempts with the new ones" % (rounds * tries))
+        stays(look, 3, "the new settings were tried again")
+
+    def question(self, seconds=15):
+        """The question on the home screen."""
+        return self.device.wait_screen(lambda s: on_home(s) and s.says(QUESTION), seconds, "the question on the home screen")
+
+    def open_question(self, year, *texts):
+        """From the home screen to the page of the question. Returns the page."""
+        self.device.tap(self.question().label(QUESTION))
+        self.device.wait_screen(lambda s: s.button(DECLINE), 10, "the page of the question")
+        self.see("%s" % year, QUESTION_TIME, *texts)
+        return self.seek(lambda s: s.button(USE) and s.button(DECLINE), "both answers")
+
+    def question_notifications(self):
+        return [record for _, record in self.device.notifications() if QUESTION in record]
+
+    def no_question(self):
+        """The question has gone from the notifications and from the home screen."""
+        wait_until(lambda: not self.question_notifications(), 8, "the notification of the question is gone")
+        return self.device.wait_screen(lambda s: on_home(s) and not s.says(QUESTION), 8, "the home screen without the question")
+
+    def quiet(self):
+        """Neither an update that is taken over nor a way back leads to a notification or an error."""
+        records = [record for lasting, record in self.device.notifications() if not lasting]
+        check(not records, "there is a notification: " + " ".join(records)[:400])
+        check(not self.device.screen().button("Dismiss"), "there is an error on the screen")
+
+    def open_choice(self):
+        """From the home screen to the choice about updates on the page of the network."""
+        self.open_devices(FETCHING)
+        return self.seek(lambda s: s.has(CHOICE) and s.has(AUTOMATIC) and s.has(ASK_FIRST) and s.has(NO_FETCH), "the choice about new settings")
+
+    def choose_fetch(self, text):
+        """Makes this choice, from the home screen and back to it."""
+        screen = self.open_choice()
+        check(not screen.toggle(text).checked, "already chosen: " + text)
+        self.device.tap(screen.toggle(text))
+        self.device.wait_screen(lambda s: s.has(text) and s.toggle(text).checked, 5, "the choice " + text)
+        return self.leave()
+
     # Connection
 
     def switch(self, net, on, screen=None):
@@ -1259,15 +1487,20 @@ class App:
             return pid if pid and pid != old else None
         return wait_until(look, seconds, "a new VPN process", 0.1)
 
+    def entry(self, net):
+        """The name of a network in its own card on the home screen. A question about it has a card with the same name above."""
+        home = self.home()
+        return ([n for n in home.nodes if n.text == net.name] or [home.label(net.name)])[-1]
+
     def open_page(self, net):
         """Opens the page of a network with a tap on its name on the home screen."""
-        self.device.tap(self.home().label(net.name))
+        self.device.tap(self.entry(net))
         return self.device.wait_screen(lambda s: s.button("Delete") and s.button("Apps outside the VPN"), 6,
                                        "the page of the network")
 
     def open_devices(self, net):
         """Like open_page, for a page whose buttons can be below a long list of devices."""
-        self.device.tap(self.home().label(net.name))
+        self.device.tap(self.entry(net))
         return self.device.wait_screen(lambda s: s.button("Back") and not on_home(s) and s.has(net.name), 10, "the page of the network")
 
     def back(self, screen):
@@ -1806,10 +2039,9 @@ def test_consent(app):
         device.shell("appops set %s ACTIVATE_VPN allow" % APP)
 
 
-def test_update(app):
-    """6: the VPN returns after an update of the app."""
+def install_again(app):
+    """Installs the same app over itself, and waits for the VPN process of the new one."""
     device = app.device
-    app.connect(ALPHA, app.with_networks(ALPHA))
     old = device.pid(VPN)
     path = device.shell("pm path " + APP).splitlines()
     if len(path) != 1:
@@ -1822,13 +2054,24 @@ def test_update(app):
     if "Success" not in result:
         raise Skip("the app cannot be installed again: " + result[:200])
     app.wait_other_vpn_process(old, 20)
-    wait_until(lambda: device.tun(ALPHA.address), 10, "the tun device after the update")
+
+
+def test_update(app):
+    """6: the VPN returns after an update of the app."""
+    app.connect(ALPHA, app.with_networks(ALPHA))
+    install_again(app)
+    wait_until(lambda: app.device.tun(ALPHA.address), 10, "the tun device after the update")
 
 
 def test_reboot(app):
     """5.1, 6: always-on VPN starts the network that was used last after a restart of the device."""
-    device = app.device
     app.connect(ALPHA, app.with_networks(ALPHA))
+    restart_device(app, ALPHA)
+
+
+def restart_device(app, net):
+    """Restarts the device with always-on VPN, and waits for the tun device of the network."""
+    device = app.device
     device.shell("settings put secure always_on_vpn_app " + APP)
     device.shell("settings put secure always_on_vpn_lockdown 0")
     try:
@@ -1844,7 +2087,7 @@ def test_reboot(app):
         wait_until(started, 180, "the device has started again", 2)
         device.become_root()
         device.shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
-        wait_until(lambda: device.tun(ALPHA.address), 90, "the tun device after the restart", 1)
+        wait_until(lambda: device.tun(net.address), 90, "the tun device after the restart", 1)
     finally:
         device.shell("settings delete secure always_on_vpn_app; settings delete secure always_on_vpn_lockdown")
 
@@ -2153,14 +2396,14 @@ def test_join_kept(app):
         raise Skip("the screen did not turn, everything else is right")
 
 
-def tap_notification(app, net):
-    """Opens the notification area and taps the notification of a connected network."""
+def tap_notification(app, text):
+    """Opens the notification area and taps the notification with this text, which can be the name of a connected network."""
     device = app.device
     device.shell("cmd statusbar expand-notifications")
 
     def find(screen):
         shade = [n for n in screen.nodes if n.package == "com.android.systemui"]
-        found = [n for n in shade if net.name in n.text] or [n for n in shade if n.text == "Bok"]
+        found = [n for n in shade if text in n.text] or [n for n in shade if n.text == "Bok"]
         return found[0] if found else None
 
     try:
@@ -2185,7 +2428,7 @@ def test_join_notification(app):
         if place == "over the start screen":
             device.shell("input keyevent KEYCODE_HOME")
             device.wait_screen(lambda s: all(n.package != APP for n in s.nodes), 10, "the start screen is visible")
-        tap_notification(app, ALPHA)
+        tap_notification(app, ALPHA.name)
         app.see(SENT_NAME)
         app.can_be_saved()
         try:
@@ -4015,6 +4258,467 @@ def test_groups_expired(app):
     stays(silent, 6, "the page says something about groups or names that is not known")
 
 
+# Updates of a network, section 15. The lighthouse is the file that App.tell writes. "old", "new" and "newest" are the marks of versions in
+# the log of the stand-in, made in 2041, 2042 and 2043.
+
+
+def says_from(screen, text, year):
+    """One text on the screen contains both."""
+    return any(text in t and str(year) in t for t in screen.texts())
+
+
+def without_update(screen):
+    """15.6: the word is not used, because it would be understood as an update of the app."""
+    found = [text for text in screen.texts() if re.search(r"\bupdate", text, re.I)]
+    check(not found, "the screen speaks of updates: %s" % found)
+
+
+def test_settings_used(app):
+    """15.3, 15.5, 15.6: settings without a difference that matters are used by themselves, and without a notification."""
+    lines = settings("new", names=names_of(printer="192.0.2.10"), groups=["new-group"])
+    app.fetch(update(NEWER, lines))
+    app.runs(20, "the new settings run", used=NEWER)
+    calls = app.begins()
+    check(calls[0] == Begin(OLD, OLD, True, None, None), "the first call of updateBegin: %s" % (calls[0],))
+    check(calls[-1] == Begin(NEWER, NEWER, True, None, None), "the last call of updateBegin: %s" % (calls[-1],))
+    app.device.wait_screen(lambda s: s.toggle(FETCHING.name).checked and s.word("Connected"), 10, "Connected with the new settings")
+    stays(lambda: app.starts("new") == 1 and not app.question_notifications(), 3, "a second start, or a question")
+    app.quiet()
+    screen = app.open_choice()
+    check(screen.toggle(AUTOMATIC).checked, "the choice of a new network is not: " + AUTOMATIC)
+    app.seek(lambda s: says_from(s, SETTINGS_FROM, 2042), "the time of the new settings")
+    screen = app.see("new-group")
+    check(not screen.has(DID_NOT_WORK), "the page claims that they did not work")
+    without_update(screen)
+
+
+def test_settings_question(app):
+    """15.3: other routes lead to a question on home screen and page, which comes back with the next start. Use takes the settings over."""
+    device = app.device
+    app.fetch(update(NEWER, settings("new", routes=(OTHER_ROUTE,))))
+    app.runs(15, "the library is told about the question", used=OLD, seen=OLD, problem="asking", about=NEWER)
+    without_update(app.question())
+    records = wait_until(app.question_notifications, 5, "the notification of the question")
+    check(not any(FETCHING.name in record for record in records), "the notification names the network")
+
+    app.switch(FETCHING, False)
+    app.wait_no_tun()
+    app.no_question()
+    tun = app.connect(FETCHING)
+    app.question()
+    wait_until(app.question_notifications, 5, "the notification of the question after the next start")
+    check(device.targets(tun, 4) == {"10.20.30.0/24", "192.0.2.0/24"}, "routes before the answer: %s" % device.targets(tun, 4))
+    check(app.starts("new") == 0, "the new settings were started before the answer")
+    app.open_devices(FETCHING)
+    app.seek(lambda s: s.says(QUESTION), "the question on the page of the network")
+    app.leave()
+
+    screen = app.open_question(2042, UNTIL_NOW, NEW, "192.0.2.0/24", OTHER_ROUTE)
+    check(not screen.has(QUESTION_SAME), "the page claims that nothing changes")
+    check(not any(n.checkable for n in screen.nodes), "other routes need a check box")
+    without_update(screen)
+    app.press(USE)
+    app.runs(20, "the new settings run", used=NEWER, seen=NEWER)
+    wait_until(lambda: any(OTHER_ROUTE in device.targets(name, 4) for name in device.tuns()), 6, "a tun device with the new route")
+    app.leave()
+    app.no_question()
+    app.quiet()
+
+
+def test_settings_choices(app):
+    """15.3: the three choices, and the change between them while settings wait: a question, nothing, and used at once."""
+    app.fetch()
+    app.runs(10, "the library is told to fetch", used=OLD, ask=True)
+    app.choose_fetch(NO_FETCH)
+    app.runs(10, "the library is told not to fetch", ask=False)
+    app.tell(update(NEWER, settings("new")))
+    app.choose_fetch(ASK_FIRST)
+    app.runs(15, "a question without a difference", used=OLD, ask=True, problem="asking", about=NEWER)
+    screen = app.open_question(2042, QUESTION_SAME)
+    check(not screen.has(UNTIL_NOW), "the page shows a difference")
+    app.leave()
+    app.choose_fetch(NO_FETCH)
+    app.runs(10, "the library is told not to fetch again", ask=False)
+    app.no_question()
+    check(app.starts("new") == 0, "the new settings were started without an answer")
+    app.choose_fetch(AUTOMATIC)
+    app.runs(20, "the settings that have waited run", used=NEWER, seen=NEWER, ask=True)
+    app.no_question()
+
+
+def test_settings_replaced(app):
+    """15.3: newer settings replace those of an open question. An answer that belongs to the former ones has no effect."""
+    device = app.device
+    first, route = update(NEWER, settings("new", routes=(OTHER_ROUTE,))), "203.0.113.0/24"
+    app.fetch(first)
+    app.open_question(2042, OTHER_ROUTE)
+    app.tell(first, update(NEWEST, settings("newest", routes=(route,))))
+
+    def present():
+        screen = device.screen()
+        return not screen.button(DECLINE) or screen.has("2043") and not screen.has("2042")
+
+    try:
+        wait_until(present, 8, "the page shows the present question or closes")
+    except Fail:  # Then at the latest after an answer.
+        app.press(USE)
+        wait_until(present, 8, "the page shows the present question or closes after an answer to the former one")
+    app.leave()
+    screen = app.open_question(2043, UNTIL_NOW, NEW, "192.0.2.0/24", route)
+    check(not screen.has(OTHER_ROUTE), "the page still shows the former settings")
+    check(app.starts("new") == 0 and app.starts("newest") == 0, "settings were started without an answer that fits")
+    app.press(USE)
+    app.runs(20, "the newest settings run", used=NEWEST, seen=NEWEST)
+    wait_until(lambda: any(route in device.targets(name, 4) for name in device.tuns()), 6, "a tun device with the newest route")
+    check(app.starts("new") == 0, "the former settings were started")
+
+
+def test_settings_refused(app):
+    """15.3, 15.6: settings that the check refuses, or whose MTU is too small, are not used. The page says so, and nothing else happens."""
+    app.fetch(update(NEWER, settings("new"), keys="no key\n"))
+    app.runs(15, "the library is told about the refusal", used=OLD, seen=NEWER, problem="activation", about=NEWER)
+    app.tell(update(NEWEST, settings("new", routes=("0.0.0.0/0",), mtu=1279)))
+    app.runs(15, "the same for a small MTU", used=OLD, seen=NEWEST, problem="activation", about=NEWEST)
+    check(app.starts("new") == 0 and app.starts("old") == 1, "a node was started")
+    app.no_question()
+    app.quiet()
+    app.open_choice()
+    app.seek(lambda s: says_from(s, SETTINGS_FROM, 2041) and says_from(s, DID_NOT_WORK, 2043), "both lines about the settings")
+
+
+def failing(*lines):
+    """An update whose node cannot be started."""
+    return update(NEWER, settings("new", "#start-error refused-by-test", *lines), ["lighthouses"])
+
+
+def test_settings_start_error(app):
+    """15.4 to 15.6: three errors of the start lead back, twice. The previous settings stay, the page says so, and newer ones are used."""
+    app.fetch(failing())
+    app.rests(60)
+    app.runs(5, "the library is told about the failure", used=OLD, seen=NEWER, problem="activation", about=NEWER)
+    app.quiet()
+    app.open_choice()
+    screen = app.seek(lambda s: says_from(s, SETTINGS_FROM, 2041) and says_from(s, DID_NOT_WORK, 2042), "both lines about the settings")
+    check(not screen.has(LIGHTHOUSES_CHANGED), "the page claims that the lighthouses were changed")
+    app.leave()
+    app.tell(update(NEWEST, settings("newest")))
+    app.runs(20, "newer settings run", used=NEWEST, seen=NEWEST)
+    app.open_choice()
+    screen = app.seek(lambda s: says_from(s, SETTINGS_FROM, 2043), "the time of the newest settings")
+    check(not screen.has(DID_NOT_WORK), "the page still says that the former ones did not work")
+
+
+def test_settings_process_dies(app):
+    """15.4, 15.5: settings with which the process dies after each contact with a lighthouse lead back after three crashes."""
+    app.fetch_new("#die-after 2")
+    app.fell_back(40, "activation")
+    check(app.starts("new") >= 3, "back after %d starts of the new settings" % app.starts("new"))
+    check(app.wish(), "the wish was given up")
+
+
+def test_settings_sentence(app):
+    """15.6: import and invitation say that a network gets new settings, only if it does. Its page has the choice only then."""
+    device = app.device
+    import_result(app, check_line("check", [], names=names_of(), updates=True), first=True)
+    app.see(FETCHES)
+    for updates in (False, None):
+        import_result(app, check_line("check", [], names=names_of(), updates=updates))
+        screen = app.see(BARE % "bok")
+        check(screen.usable("Save") and not screen.says(FETCHES), "with updates=%s, the page says: %s" % (updates, FETCHES))
+    app.invited(app.leave(), invitation(*settings("new"), network=INVITED.name))
+    app.see("Join %s?" % INVITED.name, FETCHES)
+    app.with_networks(ALPHA)
+    app.open_page(ALPHA)
+    app.see(WITHOUT_NAMES)
+    check(not device.screen().has(CHOICE), "a network without updates has the choice")
+
+
+def test_settings_invite(app):
+    """15.2, 15.6: after an invitation nothing of earlier updates is left, but the choice of the user is. Declined settings come again."""
+    app.fetch(update(NEWER, settings("new", routes=(OTHER_ROUTE,))))
+    app.open_question(2042, OTHER_ROUTE)
+    app.press(DECLINE)
+    app.runs(10, "the library is told about the answer", used=OLD, seen=NEWER, problem="declined", about=NEWER)
+    app.leave()
+    app.no_question()
+    screen = app.choose_fetch(ASK_FIRST)
+    count = len(app.begins())
+    app.invited(screen, invitation(*settings("invited"), ca=FETCHING_CA, network=FETCHING.name, created=OLD))
+    screen = app.see(KNOWN, "Update " + FETCHING.name)
+    check(not screen.says(FETCHES), "the page promises new settings although the user wants to be asked")
+    app.press("Update")
+    wait_until(lambda: Begin(OLD, OLD, True, None, None) in app.begins()[count:], 20, "the first call after the invitation knows no update")
+    check(app.starts("invited") == 1, "the settings of the invitation were not started once")
+    app.leave()
+    app.question()
+    check(app.open_choice().toggle(ASK_FIRST).checked, "the invitation has changed the choice")
+
+
+def test_settings_secrets(app):
+    """15.1, 10: nothing of an update, also of one that cannot be read, is in the log or in readable files."""
+    device = app.device
+    marks = ["updateconfigmark", "updatekeymark", "updatepkimark"]
+    parts = '"event":"update","config":"# updateconfigmark","keys":"bok1:updatekeymark","pki":{"key":"updatepkimark"}'
+    good = update(NEWER, settings("new", "# updateconfigmark", routes=(OTHER_ROUTE,)), keys="bok1:updatekeymark\n",
+                  pki=pki_of(key="updatepkimark"))
+    begin = device.shell("date '+%m-%d %H:%M:%S.000'")
+
+    def look(moment):
+        found = [file for file in app.places_of(marks).splitlines() if not file.endswith(STANDIN_FILE)]
+        check(not found, "%s, there is plain text in: %s" % (moment, found))
+        log = device.shell("logcat -d -b all -T '%s'" % begin, timeout=60)
+        check(log, "logcat cannot be read")
+        for mark in marks:
+            lines = [line for line in log.splitlines() if mark in line]
+            check(not lines, "%s, %s is in logcat: %s" % (moment, mark, lines[0][:200] if lines else ""))
+
+    # The first one ends too early, the second one has no time, the third one has a wrong type.
+    app.fetch("#event 0 {" + parts, "#event 0 {%s}" % parts, '#event 0 {%s,"created":["updatekeymark"]}' % parts, good)
+    app.open_question(2042, OTHER_ROUTE)
+    look("with an open question")
+    app.press(USE)
+    app.runs(20, "the new settings run", used=NEWER)
+    look("with the new settings")
+    app.crash()
+    wait_until(lambda: len(app.begins(used=NEWER)) > 1, 15, "a new start after a crash")
+    look("after a crash")
+
+
+# The following tests run only with --all or by name.
+
+
+def test_settings_questions(app):
+    """13.2, 15.3: the question for each kind of difference, with the check boxes for what is new. Decline keeps the present settings."""
+    app.fetch()
+    kinds = [
+        (dict(routes=()), ["192.0.2.0/24"], None),
+        (dict(routes=("0.0.0.0/0",)), ["0.0.0.0/0", "::/0"], ALL_TRAFFIC),
+        (dict(dns=("10.20.30.9",)), ["10.20.30.9"], ALL_NAMES),
+        (dict(names=names_of(search=["bok", "example.net"])), ["example.net"], None),
+        (dict(names=names_of("example.org")), [BARE % "example.org"], PUBLIC % "example.org"),
+    ]
+    for year, (changed, texts, box) in enumerate(kinds, 2042):
+        app.tell(update(made(year), settings("kind", **changed)))
+        screen = app.open_question(year, UNTIL_NOW, NEW, *texts)
+        check(not screen.has(QUESTION_SAME), "%s: the page claims that nothing changes" % changed)
+        if box:
+            requires(app, box, USE)
+        else:
+            check(screen.usable(USE) and not any(n.checkable for n in screen.nodes), "%s: Use needs a check box" % changed)
+        app.press(DECLINE)
+        app.runs(10, "the library is told about the answer", used=OLD, seen=made(year), problem="declined", about=made(year))
+        app.leave()
+        app.no_question()
+    check(app.starts("kind") == 0, "declined settings were started")
+    app.quiet()
+
+
+def test_settings_notification(app):
+    """15.3: the notification of the question leads to its page."""
+    device = app.device
+    app.fetch(update(NEWER, settings("new", routes=(OTHER_ROUTE,))))
+    device.shell("input keyevent KEYCODE_HOME")
+    wait_until(app.question_notifications, 15, "the notification of the question")
+    tap_notification(app, QUESTION)
+    device.wait_screen(lambda s: s.button(DECLINE) and s.has(OTHER_ROUTE), 10, "the page of the question")
+
+
+def test_settings_node_ends(app):
+    """15.5: a node that ends without an order counts like a crash, with or without a reason."""
+    for reason in ("lost-by-test", ""):
+        app.fetch_new("#end-after 1 " + reason)
+        app.fell_back(50, "activation")
+        check(app.starts("new") >= 3, "back after %d starts of the new settings" % app.starts("new"))
+
+
+def test_settings_given_up(app):
+    """15.4: another network ends the rest, the third failure gives the new settings up, and they are never tried again."""
+    app.fetch(failing())
+    app.rests(60)
+    app.device.change_network()
+    app.rests(60, rounds=3)
+    app.device.change_network()
+    stays(lambda: app.starts("new") == 9, 6, "the new settings were tried again after they were given up")
+    app.runs(5, "the library is told about the failure", used=OLD, seen=NEWER, problem="activation", about=NEWER)
+    check(app.device.tun(FETCHING.address), "the network is not connected")
+    app.quiet()
+    app.open_choice()
+    app.seek(lambda s: says_from(s, DID_NOT_WORK, 2042), "the line about the settings that did not work")
+
+
+def test_settings_interrupted(app):
+    """15.4, 15.5: switching off and on, another network and another choice neither end a change nor count as a crash."""
+    app.fetch_new(others=(FULL,))
+    app.kill_versions(2)
+
+    def on_again():
+        count = len(app.begins(used=NEWER))
+        app.connect(FETCHING, app.home())
+        wait_until(lambda: len(app.begins(used=NEWER)) > count, 10, "the new settings run again")
+        check(not app.begins(used=OLD, about=NEWER), "the previous settings were started after two crashes")
+
+    app.switch(FETCHING, False, app.home())
+    app.wait_no_tun()
+    on_again()
+    app.connect(FULL, app.home())
+    on_again()
+    app.choose_fetch(NO_FETCH)
+    app.runs(10, "the library is told not to fetch", used=NEWER, ask=False)
+    app.kill_versions()
+    app.fell_back(5, "activation")
+
+
+def test_settings_expired(app):
+    """15.4, 15.5: if the app refuses the new settings at a start, the previous ones are used, and the new ones are given up."""
+    device = app.device
+    screen = app.with_fetching()
+    end = device.clock() + 25
+    app.fetch(update(NEWER, settings("new", "#valid-until %d" % end)), screen=screen)
+    app.runs(20, "the new settings run", used=NEWER)
+    if device.clock() > end - 3:
+        raise Skip("the device is too slow, the certificate expires too early")
+    wait_until(lambda: device.clock() > end, 40, "the certificate has expired", 1)
+    app.switch(FETCHING, False, app.home())
+    app.wait_no_tun()
+    app.connect(FETCHING, app.home())
+    app.fell_back(15, "activation")
+    stays(lambda: app.starts("new") == 1 and app.begins()[-1].used == OLD, 5, "the new settings were tried again")
+    app.quiet()
+
+
+def test_settings_meanwhile(app):
+    """15.2: an invitation is not stored if the network has got new settings since the page was opened. The page says so."""
+    app.fetch()
+    app.invited(app.home(), invitation(*settings("invited"), ca=FETCHING_CA, network=FETCHING.name, created=NEWEST))
+    app.see(KNOWN, "Update " + FETCHING.name)
+    app.tell(update(NEWER, settings("new")))
+    app.runs(20, "the new settings run", used=NEWER)
+    app.press("Update")
+    app.see(MEANWHILE)
+    stays(lambda: app.starts("invited") == 0 and app.begins()[-1].used == NEWER, 3, "the invitation has replaced the new settings")
+
+
+def test_settings_renewed(app):
+    """15.2, 15.6: a reply during a change ends it. Crashes after that do not lead back to settings from before."""
+    app.fetch_new()
+    app.renew(FETCHING)
+    app.open_reply(reply(*settings("renewed"), created=NEWEST, network=SENT_NAME, signed_by=FETCHING_CA, pki=pki_of()))
+    app.see(FETCHES)
+    app.store()
+    app.runs(20, "the settings of the reply run", used=NEWEST, seen=NEWEST, ask=True, problem=None, about=None)
+    app.leave()
+    app.kill_versions(3)
+    check(app.begins()[-1].used == NEWEST and not app.begins(about=NEWER), "after three crashes: %s" % (app.begins()[-1],))
+
+
+def test_settings_deleted(app):
+    """15.2: a network that is deleted during a change is disconnected and does not come back."""
+    device = app.device
+    app.fetch_new()
+    file = app.stored[FETCHING.name]
+    app.open_devices(FETCHING)
+    app.press("Delete")
+    screen = device.wait_screen(lambda s: s.button("Cancel"), 5, "a question before the network is deleted")
+    device.tap(screen.button("Delete"))
+    app.wait_no_tun()
+    wait_until(lambda: file not in app.files(), 5, "the file of the network is deleted")
+    stays(lambda: file not in app.files() and not device.tuns() and not app.wish(), 4, "the network has come back")
+    check(not app.home().has(FETCHING.name), "the network is still on the home screen")
+
+
+def test_settings_storage(app):
+    """15.5: if the settings cannot be stored, nothing changes, the library is told, and it is tried again."""
+    app.fetch()
+    file = app.stored[FETCHING.name]
+    digest, directory = app.digest(file), shlex.quote(os.path.dirname(file))
+    app.device.as_app("chmod 500 " + directory)
+    try:
+        app.tell(update(NEWER, settings("new")))
+        app.runs(20, "the library is told that the storage failed", used=OLD, seen=OLD, problem="storage", about=NEWER)
+        check(app.starts("new") == 0 and app.digest(file) == digest, "something has changed although it cannot be stored")
+    finally:
+        app.device.as_app("chmod 700 " + directory)
+    app.runs(45, "the new settings run after the next look", used=NEWER, seen=NEWER)
+
+
+def test_settings_app_update(app):
+    """15.5: an update of the app during a change is no crash, and the change goes on after it."""
+    app.fetch_new()
+    app.kill_versions(2)
+    count = len(app.begins(used=NEWER))
+    install_again(app)
+    wait_until(lambda: len(app.begins(used=NEWER)) > count, 15, "the new settings run after the update of the app")
+    check(not app.begins(used=OLD, about=NEWER), "the update of the app was counted as a crash")
+    app.kill_versions()
+    app.fell_back(5, "activation")
+
+
+def test_settings_unreached(app):
+    """15.4, 15.5: settings that reach no lighthouse lead back. After two crashes, only one of the five minutes is left to wait."""
+    app.fetch_new(reached=False)
+    app.kill_versions(2)
+    app.fell_back(130, "unreached")
+
+
+def both_versions(app, line, reason):
+    """After a change has begun, nothing works any more. The VPN ends at the limit of section 6, although two versions take turns."""
+    app.fetch_new()
+    before = app.starts("old")
+    app.tell("#reached 600", line)
+    app.wait_guarded()
+    app.crash()
+    wait_until(lambda: not app.wish() and not app.device.tuns(), 240, "the VPN ends at the limit", 1)
+    check(app.starts("old") >= before + 3 and app.starts("new") >= 4, "one of the versions was not tried three times")
+    app.error_is_shown(reason)
+    stays(lambda: not app.device.tuns(), 3, "the VPN runs again after the limit")
+
+
+def test_settings_both_crash(app):
+    """15.5: two versions with which the process dies reach the limit, and a notification tells the user."""
+    both_versions(app, "#die-after 1", CRASHED_REPEATEDLY)
+
+
+def test_settings_both_fail(app):
+    """15.5: the same for two versions that cannot be started. The connection ends with the error."""
+    both_versions(app, "#start-error refused-by-test", "refused-by-test")
+
+
+def test_settings_finished(app):
+    """15.2 to 15.6: two minutes after the contact the change is finished. The page says what has changed. Newer settings wait until then."""
+    app.fetch(update(NEWER, settings("new", routes=("0.0.0.0/0",)), ["lighthouses", "ca"]))
+    app.open_question(2042)
+    requires(app, ALL_TRAFFIC, USE)
+    app.press(USE)
+    app.runs(20, "the new settings run", used=NEWER)
+    begin = time.monotonic()
+    app.tell(update(NEWEST, settings("newest")))
+    app.leave()
+    app.no_question()
+    screen = app.open_choice()
+    check(not screen.has(LIGHTHOUSES_CHANGED) and not screen.has(AUTHORITY_CHANGED), "the page tells about a change that is not finished")
+    app.leave()
+    wait_until(app.question_notifications, 170, "the question about the newest settings after the change", 3)
+    check(time.monotonic() - begin > 110, "the change was finished after %.0f s" % (time.monotonic() - begin))
+    screen = app.open_question(2043, NOT_ALL_TRAFFIC)
+    check(not any(n.checkable for n in screen.nodes), "less traffic needs a check box")
+    app.leave()
+    app.open_choice()
+    screen = app.see(LIGHTHOUSES_CHANGED, AUTHORITY_CHANGED)
+    check(not screen.has(DID_NOT_WORK), "the page claims that the settings did not work")
+    check(app.begins()[-1].used == NEWER, "not the settings of 2042 run: %s" % (app.begins()[-1],))
+
+
+def test_settings_reboot(app):
+    """15.5: a restart of the device during a change is no crash, and the change goes on after it."""
+    app.fetch_new()
+    app.kill_versions(2)
+    restart_device(app, FETCHING)
+    app.runs(20, "the new settings run after the restart", used=NEWER, seen=NEWER)
+    check(not app.begins(used=OLD), "the restart was counted as a crash")
+    app.kill_versions()
+    app.fell_back(5, "activation")
+
+
 USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, test_check_crash,
          test_full_tunnel, test_start_error, test_node_error, test_replace, test_replace_refused,
          test_quick_toggling, test_slow_start, test_replace_starting, test_crash_in_foreground,
@@ -4027,7 +4731,9 @@ USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, 
          test_private_dns_before, test_private_dns_changes, test_names_list, test_names_page, test_names_two,
          test_names_crash, test_names_secrets, test_names_refused, test_names_reply, test_names_invite,
          test_groups_import, test_groups_join, test_groups_page, test_groups_devices,
-         test_device_copy, test_browser, test_browser_conditions]
+         test_device_copy, test_browser, test_browser_conditions,
+         test_settings_used, test_settings_question, test_settings_choices, test_settings_replaced, test_settings_refused,
+         test_settings_start_error, test_settings_process_dies, test_settings_sentence, test_settings_invite, test_settings_secrets]
 MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_discard,
         test_disconnect_while_waiting, test_notification_action,
         test_excluded_app, test_delete, test_consent, test_update,
@@ -4041,8 +4747,11 @@ MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_d
         test_private_dns_flip, test_private_dns_refused, test_private_dns_waiting, test_names_later, test_names_rate,
         test_names_not_stored, test_names_deleted, test_names_many, test_browser_lookups_off, test_browser_excluded,
         test_browser_other_zone, test_names_refused_others,
-        test_groups_expired]
-SLOWEST = [test_reboot]
+        test_groups_expired,
+        test_settings_questions, test_settings_notification, test_settings_node_ends, test_settings_given_up, test_settings_interrupted,
+        test_settings_expired, test_settings_meanwhile, test_settings_renewed, test_settings_deleted, test_settings_storage,
+        test_settings_app_update, test_settings_unreached, test_settings_both_crash, test_settings_both_fail, test_settings_finished]
+SLOWEST = [test_reboot, test_settings_reboot]
 
 
 # Settings of the device
@@ -4111,7 +4820,7 @@ def main():
     parser.add_argument("serial", nargs="?", help="serial number of the device as in 'adb devices'")
     parser.add_argument("tests", nargs="*", help="names of tests, otherwise the usual ones")
     parser.add_argument("--all", action="store_true", help="also the slower and less important tests")
-    parser.add_argument("--reboot", action="store_true", help="also the test that restarts the device")
+    parser.add_argument("--reboot", action="store_true", help="also the tests that restart the device")
     parser.add_argument("--wipe", action="store_true", help="allow a device that is not an emulator")
     parser.add_argument("--list", action="store_true", help="show the names of the tests")
     options = parser.parse_args()
