@@ -7,7 +7,7 @@ removes a file or section.
 
 | Path | Content |
 |---|---|
-| `README.md` | What the app is, status, how it works, joining a network, rules for contributions |
+| `README.md` | What the app is, how it works, joining a network, rules for contributions |
 | `doc/DESIGN.md` | What the app does and how: processes, library interface, storage, connection, recovery, screens, enrolment, tests, gaps |
 | `app/build.gradle.kts` | Build of the app, versions of Android |
 | `app/src/main/AndroidManifest.xml` | Permissions, services and their processes |
