@@ -3,7 +3,6 @@ package net.tigr.bok.ui
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.os.Build
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
@@ -447,10 +446,10 @@ fun SecureScreen() {
     val activity: Activity? = LocalActivity.current
     DisposableEffect(activity) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (Build.VERSION.SDK_INT >= 31) activity?.window?.setHideOverlayWindows(true)
+        activity?.window?.setHideOverlayWindows(true)
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            if (Build.VERSION.SDK_INT >= 31) activity?.window?.setHideOverlayWindows(false)
+            activity?.window?.setHideOverlayWindows(false)
         }
     }
 }

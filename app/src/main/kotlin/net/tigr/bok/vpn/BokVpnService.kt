@@ -200,7 +200,7 @@ class BokVpnService : VpnService() {
         starter.scheduleWithFixedDelay(::everyMinute, 0, 1, TimeUnit.MINUTES)
         starter.scheduleWithFixedDelay({ safely(::look) }, 0, LOOK_S, TimeUnit.SECONDS)
         Node.updates = updates
-        if (Build.VERSION.SDK_INT >= 29) Node.lockdown = ::isLockdownEnabled
+        Node.lockdown = ::isLockdownEnabled
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = synchronized(lock) {
@@ -510,7 +510,7 @@ class BokVpnService : VpnService() {
         }
     }
 
-    private fun hasProvider(properties: LinkProperties) = Build.VERSION.SDK_INT >= 28 && properties.privateDnsServerName != null
+    private fun hasProvider(properties: LinkProperties) = properties.privateDnsServerName != null
 
     /** The last look can be too old at a start of the connection. */
     private fun currentProvider(): Boolean {
@@ -585,7 +585,7 @@ class BokVpnService : VpnService() {
             }
         }
         // Without this, Android treats the VPN as metered.
-        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
+        builder.setMetered(false)
         return builder.establish()
     }
 

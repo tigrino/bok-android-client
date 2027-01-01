@@ -1805,11 +1805,7 @@ class Radios:
 
     def flight(self, on):
         self.flying = on
-        if self.device.sdk() >= 29:
-            self.device.shell("cmd connectivity airplane-mode " + ("enable" if on else "disable"))
-        else:
-            self.device.shell("settings put global airplane_mode_on %d; am broadcast -a android.intent.action.AIRPLANE_MODE --ez state %s"
-                              % (on, "true" if on else "false"))
+        self.device.shell("cmd connectivity airplane-mode " + ("enable" if on else "disable"))
 
     def wait_none(self):
         try:
@@ -1848,19 +1844,16 @@ class Lockdown:
     same call as the page in Android's settings. The number of the call depends on the version. The call before it only asks whether an
     app supports always-on VPN, and its answers show whether the numbers are right."""
 
-    CALLS = {27: ("connectivity", 48), 28: ("connectivity", 48), 29: ("connectivity", 47), 30: ("connectivity", 43),
-             31: ("vpn_management", 12), 32: ("vpn_management", 12), 33: ("vpn_management", 15), 34: ("vpn_management", 15),
-             35: ("vpn_management", 15), 36: ("vpn_management", 15)}
+    NUMBERS = {31: 12, 32: 12, 33: 15, 34: 15, 35: 15, 36: 15}
 
     def __init__(self, device):
         self.device = device
 
     def __enter__(self):
         sdk = self.device.sdk()
-        if sdk not in self.CALLS:
+        if sdk not in self.NUMBERS:
             raise Skip("the test does not know how to switch on always-on VPN in this version of Android")
-        self.service, self.number = self.CALLS[sdk]
-        self.more = " i32 -1" if sdk >= 29 else ""  # no list of apps that are not blocked
+        self.number = self.NUMBERS[sdk]
         if self.device.shell("settings get secure always_on_vpn_app") not in ("null", ""):
             raise Skip("the device already uses always-on VPN")
         if [self.call(self.number - 1, "i32 0 s16 " + name) for name in (APP, "no.such.app")] != [1, 0]:
@@ -1869,20 +1862,20 @@ class Lockdown:
 
     def __exit__(self, *_):
         # This also ends the connection. An app is null, which is written as the length -1.
-        cleared = self.call(self.number, "i32 0 i32 -1 i32 0" + self.more)
+        cleared = self.call(self.number, "i32 0 i32 -1 i32 0 i32 -1")
         self.device.shell("settings delete secure always_on_vpn_app; settings delete secure always_on_vpn_lockdown; "
                           "settings delete secure always_on_vpn_lockdown_whitelist; appops set %s ACTIVATE_VPN allow" % APP)
         check(cleared == 1, "always-on VPN could not be switched off, the device must be restarted")
 
     def call(self, number, values):
         """The answer of a call that returns a boolean, or None after an error."""
-        answer = self.device.shell("service call %s %d %s" % (self.service, number, values))
+        answer = self.device.shell("service call vpn_management %d %s" % (number, values))
         found = re.search(r"Parcel\(\s*00000000 ([0-9a-f]{8})\b", answer)
         return int(found.group(1), 16) if found else None
 
     def set(self, lockdown):
         """Makes the app the always-on VPN. lockdown: connections without VPN are blocked."""
-        done = self.call(self.number, "i32 0 s16 %s i32 %d%s" % (APP, lockdown, self.more))
+        done = self.call(self.number, "i32 0 s16 %s i32 %d i32 -1" % (APP, lockdown))
         found = [self.device.shell("settings get secure always_on_vpn_" + name) for name in ("app", "lockdown")]
         check(done == 1 and found == [APP, "%d" % lockdown], "Android does not take over always-on VPN: %s, %s" % (done, found))
 
@@ -5313,26 +5306,24 @@ def connect_from_home(app, net):
 
 
 def test_lockdown(app):
-    """8: with "Block connections without VPN", the page says what Android blocks: while connected, without all traffic, since Android 10."""
+    """8: with "Block connections without VPN", the page says what Android blocks: while connected, without all traffic."""
     device = app.device
     app.with_networks(ALPHA, FULL)
     with Lockdown(device) as lockdown:
-        says = (LOCKDOWN,) if device.sdk() >= 29 else ()
         connect_from_home(app, ALPHA)
         page_about_lockdown(app, ALPHA, "without always-on VPN")
         lockdown.set(False)
         page_about_lockdown(app, ALPHA, "always-on VPN that blocks nothing")
         index = device.index(ALPHA.address)
-        if says:
-            # An open page changes by itself.
-            app.open_page(ALPHA)
-            lockdown.set(True)
-            app.seek(lambda s: s.has(LOCKDOWN), "the open page says what Android blocks", 12)
-            lockdown.set(False)
-            device.wait_screen(lambda s: not s.has(LOCKDOWN), 12, "the open page does not say any more that Android blocks")
-            app.leave()
+        # An open page changes by itself.
+        app.open_page(ALPHA)
         lockdown.set(True)
-        page_about_lockdown(app, ALPHA, "blocked since the connection", *says)
+        app.seek(lambda s: s.has(LOCKDOWN), "the open page says what Android blocks", 12)
+        lockdown.set(False)
+        device.wait_screen(lambda s: not s.has(LOCKDOWN), 12, "the open page does not say any more that Android blocks")
+        app.leave()
+        lockdown.set(True)
+        page_about_lockdown(app, ALPHA, "blocked since the connection", LOCKDOWN)
         page_about_lockdown(app, FULL, "not connected")
         lockdown.set(False)
         page_about_lockdown(app, ALPHA, "not blocked any more")
@@ -5345,7 +5336,7 @@ def test_lockdown(app):
         app.wait_no_tun()
         page_about_lockdown(app, ALPHA, "nothing is connected")
         connect_from_home(app, ALPHA)
-        page_about_lockdown(app, ALPHA, "blocked before the connection", *says)
+        page_about_lockdown(app, ALPHA, "blocked before the connection", LOCKDOWN)
 
 
 def test_lockdown_apps(app):
@@ -5353,7 +5344,6 @@ def test_lockdown_apps(app):
     device = app.device
     app.with_networks(ALPHA, FULL)
     with Lockdown(device) as lockdown:
-        since_10 = device.sdk() >= 29
         connect_from_home(app, FULL)
         lockdown.set(True)
         exclude_first_app(app, FULL)
@@ -5362,17 +5352,17 @@ def test_lockdown_apps(app):
         app.wait_no_tun()
         page_about_lockdown(app, FULL, "not connected")
         connect_from_home(app, FULL)
-        page_about_lockdown(app, FULL, "all traffic, and an app outside", *((LOCKDOWN_APPS,) if since_10 else ()))
+        page_about_lockdown(app, FULL, "all traffic, and an app outside", LOCKDOWN_APPS)
         lockdown.set(False)
         page_about_lockdown(app, FULL, "an app outside, but nothing is blocked")
         lockdown.set(True)
         exclude_first_app(app, ALPHA)
         connect_from_home(app, ALPHA)
-        page_about_lockdown(app, ALPHA, "not all traffic, and an app outside", *((LOCKDOWN, LOCKDOWN_APPS) if since_10 else ()))
+        page_about_lockdown(app, ALPHA, "not all traffic, and an app outside", LOCKDOWN, LOCKDOWN_APPS)
 
 
 def test_lockdown_switch(app):
-    """5.4, 13.3: with lockdown, Android before 12 does not name the network below. The home screen, rebind and foreign names work all the same."""
+    """5.4, 13.3: with lockdown, the home screen, rebind and foreign names work as without it."""
     device = app.device
 
     def still_connected(when):
@@ -5537,7 +5527,7 @@ def main():
     # Nothing is changed or deleted before these checks.
     try:
         device.become_root()
-        # After a restart, Android 8 and 9 end the app once more when the user is unlocked, if its data were deleted before.
+        # After a restart, Android can end the app once more when the user is unlocked, if its data were deleted before.
         wait_until(lambda: "RUNNING_UNLOCKED" in device.shell("am get-started-user-state 0"), 120,
                    "the user of the device is unlocked. Is there a screen lock?", 1)
         emulator = "1" in (device.shell("getprop ro.kernel.qemu"), device.shell("getprop ro.boot.qemu"))

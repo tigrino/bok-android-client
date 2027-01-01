@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.net.ConnectivityManager
-import android.os.Build
 import android.os.IBinder
 import android.os.RemoteException
 import android.os.SystemClock
@@ -276,7 +275,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         reportedId = id
         val connectivity = app.getSystemService(ConnectivityManager::class.java)
         val network = connectivity.networkBelow()
-        val provider = if (Build.VERSION.SDK_INT >= 28) network?.let(connectivity::getLinkProperties)?.privateDnsServerName else null
+        val provider = network?.let(connectivity::getLinkProperties)?.privateDnsServerName
         val health = tracker.update(status, network?.networkHandle, SystemClock.elapsedRealtime())
         val waiting = command?.takeIf {
             id == it.before && SystemClock.elapsedRealtime() < it.until && (problem == null || problem == it.shown.problem)

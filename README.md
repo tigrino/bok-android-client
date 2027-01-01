@@ -31,7 +31,7 @@ network that you or somebody you know runs. There is no central service.
 ## Installation
 
 Download `bok-VERSION-release.apk` from the [releases](https://github.com/tigrino/bok-android-client/releases) and open it on the
-phone. The app needs Android 8.0 or newer. Android asks whether the browser or file manager may install apps.
+phone. The app needs Android 12 or newer. Android asks whether the browser or file manager may install apps.
 
 The certificate of the signature has this SHA-256 fingerprint. `apksigner verify --print-certs FILE` shows it, and Android refuses
 an update with another signature:
@@ -120,7 +120,7 @@ After a change of a library, record the checksums again with
 `gradle --write-verification-metadata sha256` and the first three Gradle commands, and look at
 the difference. Use an empty directory as `GRADLE_USER_HOME` for it, because files that are already there are not recorded.
 
-The tests on a device delete the data of the app there. The app runs on Android 8.0 and newer.
+The tests on a device delete the data of the app there. The app runs on Android 12 and newer.
 [RELEASING.md](RELEASING.md) describes how a release is made.
 
 ## Contributing

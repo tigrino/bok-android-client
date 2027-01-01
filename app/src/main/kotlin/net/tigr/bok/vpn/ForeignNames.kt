@@ -2,13 +2,11 @@ package net.tigr.bok.vpn
 
 import android.net.DnsResolver
 import android.net.Network
-import android.os.Build
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
-import androidx.annotation.RequiresApi
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.Future
@@ -150,14 +148,13 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
                 // It can have ended meanwhile, for example because the network has changed.
                 if (open[number] !== new) timeout.cancel(false)
             }
-            if (Build.VERSION.SDK_INT >= 29 && !question.isLocal) askRaw(network, query, new) else askAddresses(network, question, new)
+            if (!question.isLocal) askRaw(network, query, new) else askAddresses(network, question, new)
         } catch (e: Throwable) {
             finish(new, EMPTY)
         }
     }
 
     /** It respects the user's setting for Private DNS. */
-    @RequiresApi(29)
     private fun askRaw(network: Network, query: ByteArray, asked: Open) = DnsResolver.getInstance().rawQuery(
         network, query, DnsResolver.FLAG_EMPTY,
         // An executor that refuses work would end the process.

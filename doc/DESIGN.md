@@ -10,7 +10,7 @@ marked *planned* are not implemented yet.
 
 ## 1. Goals
 
-1. A phone or tablet with Android 8.0 (API 26) or newer takes part in a Bok network as a
+1. A phone or tablet with Android 12 (API 31) or newer, since 1.4.0, takes part in a Bok network as a
    normal node.
 2. Private keys that are created on the device never leave it.
 3. The app never claims a connection that does not exist, and names the likely cause of a
@@ -365,9 +365,7 @@ The library has to know at once when the network below the VPN is another one, b
 connections to other devices can be useless then. If it learns that late or not at all, a connection
 can stand still for about 20 seconds.
 
-- **The network below** is `activeNetwork` of Android, if that is no VPN. Before Android 12 this is null for the VPN app itself while its VPN is connected and "Block
-  connections without VPN" is on. Then `bestNetwork` chooses among all networks with internet access that are no VPN, nearly as
-  Android itself does (section 12): one whose access was checked with success before others, and then Ethernet, WLAN, anything else, mobile data. Service and screens (section 7) use the same function. Its addresses are those of its link properties, without the
+- **The network below** is `activeNetwork` of Android, if that is no VPN. Service and screens (section 7) use the same function. Its addresses are those of its link properties, without the
   link-local ones. While it has no others, it counts as no network.
 - **When the app looks:** every time Android reports that a network with internet access, other than a VPN, has appeared, has gone, has other link
   properties, is about to be given up for a better one, or that Android's check of its internet access has another result. The app looks at once and
@@ -395,9 +393,6 @@ thread that starts and ends nodes, so they wait during a start and follow direct
 class NetworkChanges {
     fun look(network: Long?, addresses: Collection<InetAddress>): Boolean   // true: call rebind. network is Network.networkHandle, null without one
 }
-enum class Medium { ETHERNET, WIFI, OTHER, MOBILE }                          // best first
-data class Candidate(val network: Long, val validated: Boolean, val medium: Medium)
-fun bestNetwork(candidates: List<Candidate>): Long?                          // null for an empty list. The first one of equals
 ```
 
 ### 5.5 End
@@ -528,7 +523,7 @@ page of the network show a hint for `SOON` and `EXPIRED`.
 
 **What Android blocks (since 1.4.0):** with "Block connections without VPN", Android also blocks everything that the VPN does not carry. With a network that
 does not carry all traffic, the device has no normal internet connection then, and nothing in Android says why. The page of the
-connected network says so if `VpnService.isLockdownEnabled` is true, which exists since Android 10. It does not say so if the network carries all
+connected network says so if `VpnService.isLockdownEnabled` is true. It does not say so if the network carries all
 traffic. If the connection leaves out apps (`Running.excludedApps`), the page also says that these have no connection at all, whatever the network carries. `Running` (section 13.7) has the field `lockdown` for it, which is asked each time and not only at the start of the connection, so an open page changes by itself within seconds.
 
 Deleting a connected network disconnects it. A name cannot be changed later. The networks are read again
@@ -736,7 +731,7 @@ an action of its own.
 
 ### 9.5 Protection of the pages
 
-- The pages for joining and import block screenshots. On Android 12 and newer they also hide windows of other apps
+- The pages for joining and import block screenshots. They also hide windows of other apps
   (`setHideOverlayWindows`), which could cover the code of the device with another one.
 - Nothing of a request or a reply is written into the log or into Android's saved state.
 - `MainActivity` does not accept requests or replies through intents.
@@ -860,8 +855,6 @@ Gaps:
   tunnel.
 - In a mobile network with IPv6 only, Android can add its translation for IPv4 a moment after the change. The app does not notice that, so a
   lighthouse with an IPv4 address only can be reached a little later.
-- Before Android 12 and with "Block connections without VPN", the app can only guess which network Android uses (section 5.4). It is wrong if the user
-  has chosen to use a WLAN without internet access although there is mobile data, or if there is a WLAN besides a connection through Bluetooth.
 - If the network changes and the same one is back before a start of the connection is finished, the app does not notice it.
 
 Remaining risks:
@@ -879,8 +872,6 @@ Remaining risks:
   what the network carries, but it cannot prove who made the invitation.
 - Joining with a request (section 9.3) is only as safe as the call: whoever accepts a code from a message, or from a stranger
   who calls, can end up in the network of an attacker.
-- Before Android 12, another app with the permission to draw over others can cover the code of the
-  device.
 - Whoever transports a reply can hold it back. The time in a reply only leads to a question, so a user
   can accept an old one.
 - The provider of a mail or messenger service sees the name of the device in a request, and that Bok is used.
@@ -907,7 +898,7 @@ Lookups are **on** if all of this is true, otherwise they are **off**:
 | Start | `startNames` with one end of a socket pair | `startNames` with -1 |
 
 **Fixed provider.** With one, Android can resolve no name at all as soon as a VPN sets a DNS server: it looks for the provider inside the VPN. This was measured with
-Android 15. The provider is known from `LinkProperties.privateDnsServerName` of the network below, from Android 9 on. The service watches only whether there is one, not which:
+Android 15. The provider is known from `LinkProperties.privateDnsServerName` of the network below. The service watches only whether there is one, not which:
 
 - Without a network below, the last known value counts.
 - It is compared while a node runs, and once more directly after a start. A value that has been different for two seconds leads to one new connection of the kind of section 9.4. If that is refused, the old
@@ -938,8 +929,8 @@ sentence: "All names in example.com, also those of public websites, lead into th
 kind 3 says that there is a new list. Other kinds are ignored.
 
 - **Network below:** the network below of section 5.4 at the time of the query. Without one, the empty answer follows at once. If a look finds another network, open queries through a former one are cancelled and get the empty answer.
-- **Android 10 and newer:** `DnsResolver.rawQuery`. It respects Private DNS and uses Android's cache of that network.
-- **Android 8 and 9, and on all versions names in `.local` and names without a dot:** `Network.getAllByName` for the types A and AAAA, with a TTL of 60 seconds. Unlike `rawQuery` it
+- **Most names:** `DnsResolver.rawQuery`. It respects Private DNS and uses Android's cache of that network.
+- **Names in `.local` and names without a dot:** `Network.getAllByName` for the types A and AAAA, with a TTL of 60 seconds. Unlike `rawQuery` it
   uses mDNS and the search domains of the network below, so `printer` is found there as without the VPN. Other types get an answer without content. Android then takes
   care of encryption, retries and mDNS, and the app does not have to read messages from a foreign network. At most 32 of these run at once, further ones wait.
 - Every query gets exactly one answer, after 10 seconds at the latest. At most 200 are open, because Android allows 256 for the whole app, and the node needs some
@@ -1073,7 +1064,7 @@ odd certificate must not hide all others. A library without `"names": 1` is refu
 - While the VPN is off or being connected, a name can go to the DNS server of the network below. "Block connections without VPN" reduces that. There are reports that Android lets lookups pass in spite of it.
 - An open tab or a bookmark with `http://nas.bok/` can be loaded again while the VPN is off. A hostile WLAN can then answer, and gets the cookies of the page. Only HTTPS on the device prevents this.
 - With lookups on, an app that asks hundreds of names a second can disturb the lookups of others.
-- Names, also bare ones, were tried in the emulator with Android 8, 9, 10, 15 and 16, and on real devices. Answers larger than the MTU, the refusal of port 853 and when `privateDnsServerName` appears were measured only with
+- Names, also bare ones, were tried in the emulator with Android 15 and 16, and on real devices. Answers larger than the MTU, the refusal of port 853 and when `privateDnsServerName` appears were measured only with
   Android 15, the address bar only with Chrome 124.
 
 ## 14. Groups (since 1.2.0)

@@ -37,7 +37,7 @@ android {
     // versionName is the tag of the release without its "v".
     defaultConfig {
         applicationId = "net.tigr.bok"
-        minSdk = 26
+        minSdk = 31
         targetSdk = 36
         versionCode = 5
         versionName = "1.4.0"
