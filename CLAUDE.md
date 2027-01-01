@@ -46,4 +46,5 @@ removes a file or section.
 | Threats, rules, remaining risks | `doc/DESIGN.md`, sections 1 and 12 |
 | Behaviour after a crash or an update | `doc/DESIGN.md`, section 6 |
 | Texts about the state of a connection | `doc/DESIGN.md`, section 7 |
+| New settings from the administrator, and the way back from them | `doc/DESIGN.md`, section 15 |
 | Wire format, replay protection, library | the Bok repository, `doc/` |
