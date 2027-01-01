@@ -34,6 +34,10 @@ object Node {
     @Volatile
     var question: UpdateQuestion? = null
 
+    /** Whether Android blocks connections without VPN. */
+    @Volatile
+    var lockdown: () -> Boolean = { false }
+
     /** Null while the service of the VPN does not exist. */
     @Volatile
     var updates: Updates? = null

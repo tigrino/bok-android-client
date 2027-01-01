@@ -9,7 +9,9 @@ class ControlService : Service() {
         override fun status() = if (Node.starting) """{"state":"starting"}""" else Node.core.status()
         override fun currentId() = Node.currentId
         override fun running() = 
-            Node.running.copy(lists = Node.lists.get(), settings = Node.settings.get(), question = Node.questions.get()).toJson()
+            Node.running.copy(
+                lists = Node.lists.get(), settings = Node.settings.get(), question = Node.questions.get(), lockdown = Node.lockdown(),
+            ).toJson()
 
         override fun fetchNames() = Node.core.rebind()
         override fun updatesChanged(id: String) {

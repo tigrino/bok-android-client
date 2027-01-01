@@ -252,6 +252,10 @@ fun NetworkScreen(
                         Text(stringResource(R.string.all_traffic_hint), style = MaterialTheme.typography.bodySmall)
                     }
                     Text(stringResource(R.string.carries, network.routes.joinToString()))
+                    if (current && connection.running.lockdown && !network.allTraffic) Text(stringResource(R.string.lockdown_hint))
+                    if (current && connection.running.lockdown && connection.running.excludedApps.isNotEmpty()) {
+                        Text(stringResource(R.string.lockdown_apps_hint))
+                    }
                     examined?.groups?.let { OwnGroups(it) }
                     // The notice says why it is not so at the moment.
                     if (!current || connection.running.off == null) network.agreed?.zone?.let { Text(stringResource(R.string.zone, it)) }

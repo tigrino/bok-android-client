@@ -31,6 +31,9 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
     private class Open(val number: Int) {
         val cancel = CancellationSignal()
 
+        /** The one that is asked. Null before. */
+        var network: Network? = null
+
         /** Ends it when it takes too long. */
         var timeout: Future<*>? = null
 
@@ -84,9 +87,9 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
         }
     }
 
-    /** What was asked through the previous network gets no answer any more. Returns at once, because the thread of the caller serves Android. */
-    fun networkChanged() {
-        val asked = synchronized(lock) { open.values.toList() }
+    /** What was asked through another network than [now] gets no answer any more. Returns at once. */
+    fun networkChanged(now: Network? = null) {
+        val asked = synchronized(lock) { open.values.filter { it.network != null && it.network != now } }
         if (asked.isNotEmpty()) quietly { timer.execute { asked.forEach { finish(it, EMPTY) } } }
     }
 
@@ -140,6 +143,7 @@ class ForeignNames(private val socket: ParcelFileDescriptor, private val below: 
             val network = below()
             val question = Question.parse(query)
             if (network == null || question == null) return finish(new, EMPTY)
+            synchronized(lock) { new.network = network }
             val timeout = timer.schedule({ finish(new, EMPTY) }, TIMEOUT_SECONDS, TimeUnit.SECONDS)
             synchronized(lock) {
                 new.timeout = timeout

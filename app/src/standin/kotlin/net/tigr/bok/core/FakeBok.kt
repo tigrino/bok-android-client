@@ -170,6 +170,8 @@ private class FakeBok : BokCore {
     //     #hosts-delay SECONDS  the list comes later. A list that comes later is announced through the socket
     //     #node TEXT            the answers contain this fingerprint instead of that of the check
     //     #query NAME           the node asks the app for this name, and ends with an error if there is no answer
+    //     #query-rebind NAME    the node asks the app for this name a second after each rebind, and writes the length of the DNS message that
+    //                           answers it to the log, "answer length=12 at=...". The empty answer has 0, and no answer -1
     //     #names JSON           replaces every answer of names()
     override fun names(config: String?, pki: String?, names: String?): String {
         if (config.isNullOrEmpty() && pki.isNullOrEmpty() && names.isNullOrEmpty()) {
@@ -257,7 +259,8 @@ private class FakeBok : BokCore {
     }
 
     /** Asks for the type A of a name, with the number 1. Section 13.3: the answer comes after 10 seconds at the latest. */
-    private fun query(node: Node, name: String) = thread(isDaemon = true) {
+    private fun query(node: Node, name: String, delay: Long = 0, answered: (length: Int) -> Unit) = thread(isDaemon = true) {
+        Thread.sleep(delay)
         val query = ByteArrayOutputStream()
         query.write(byteArrayOf(1, 0, 0, 0, 1, 0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0))
         for (label in name.split('.')) {
@@ -265,18 +268,19 @@ private class FakeBok : BokCore {
             query.write(label.toByteArray())
         }
         query.write(byteArrayOf(0, 0, 1, 0, 1))
-        val answered = try {
+        val length = try {
             send(node, query.toByteArray())
             val poll = StructPollfd().apply {
                 fd = node.socket!!.fileDescriptor
                 events = OsConstants.POLLIN.toShort()
             }
             val answer = ByteArray(9000)
-            Os.poll(arrayOf(poll), 12_000) == 1 && Os.read(poll.fd, answer, 0, answer.size) >= 5 && answer[0].toInt() == 2 && answer[4].toInt() == 1
+            val read = if (Os.poll(arrayOf(poll), 12_000) == 1) Os.read(poll.fd, answer, 0, answer.size) else 0
+            if (read >= 5 && answer[0].toInt() == 2 && answer[4].toInt() == 1) read - 5 else -1
         } catch (e: Exception) {
-            false
+            -1
         }
-        if (!answered) node.end.complete("no answer to a lookup")
+        answered(length)
     }
 
     override fun startNames(config: String, keys: String, pki: String?, names: String?, tunFd: Int, logFd: Int, namesFd: Int): String? {
@@ -311,7 +315,9 @@ private class FakeBok : BokCore {
         }
         fetch(new)
         new.started = true
-        instruction(config, "query")?.let { query(new, it.trim()) }
+        instruction(config, "query")?.let { name ->
+            query(new, name.trim()) { if (it < 0) new.end.complete("no answer to a lookup") }
+        }
         thread { finish(new, new.end.get().ifEmpty { null }) }
         instruction(config, "end-after")?.split(' ', limit = 2)?.let { (seconds, reason) ->
             thread {
@@ -350,7 +356,13 @@ private class FakeBok : BokCore {
         running.closed.get()
     }
 
-    override fun rebind() = Unit
+    override fun rebind() {
+        Log.i(TAG, "rebind at=${SystemClock.elapsedRealtimeNanos()}")
+        val running = synchronized(this) { node }?.takeIf { it.started } ?: return
+        instruction(running.config, "query-rebind")?.let { name ->
+            query(running, name.trim(), 1000) { Log.i(TAG, "answer length=$it at=${SystemClock.elapsedRealtimeNanos()}") }
+        }
+    }
 
     // MOCK-UP of the updates. These lines control a node after the first updateBegin:
     //     #mark TEXT              a name for this version, in the log of each start

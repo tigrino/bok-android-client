@@ -7,7 +7,6 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
-import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -30,6 +29,7 @@ import kotlin.concurrent.thread
 import net.tigr.bok.R
 import net.tigr.bok.core.CheckResult
 import net.tigr.bok.core.LookupsOff
+import net.tigr.bok.core.NetworkChanges
 import net.tigr.bok.core.StoredNames
 import net.tigr.bok.core.agreement
 import net.tigr.bok.core.clean
@@ -136,83 +136,76 @@ class BokVpnService : VpnService() {
         override fun onServiceDisconnected(name: ComponentName) = Unit
     }
 
-    // This app is excluded from its own VPN, so its default network is the one below the VPN.
-    private val networkCallback = Below()
+    /**
+     * Tells when something has changed with the networks below the VPN, but not which of them is in use. Android's other callbacks
+     * cannot be trusted with that either, see section 5.4 of doc/DESIGN.md.
+     */
+    private val outsideCallback = object : ConnectivityManager.NetworkCallback() {
+        /** The networks whose access to the internet Android has checked with success. */
+        private val validated = mutableSetOf<Network>()
 
-    private inner class Below : ConnectivityManager.NetworkCallback() {
-        private var known: Pair<Network, Set<LinkAddress>>? = null
+        // The link properties always follow.
+        override fun onAvailable(network: Network) = Unit
 
-        /** Used by other threads. */
-        @Volatile
-        var network: Network? = null
-            private set(value) {
-                if (field == value) return
-                field = value
-                foreignNames?.networkChanged()
-            }
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = lookSoon()
 
-        override fun onAvailable(network: Network) {
-            this.network = network
-            rebind()
+        // Another network has become the better one. Sometimes there is no other report.
+        override fun onLosing(network: Network, maxMsToLive: Int) = lookSoon()
+
+        // It also comes with each change of the signal strength.
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val valid = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (if (valid) validated.add(network) else validated.remove(network)) lookSoon()
         }
 
         override fun onLost(network: Network) {
-            this.network = null
+            validated.remove(network)
+            // Android changes to another network only after this. A look in the middle of it would call the library too early.
+            lookSoon(200)
         }
 
-        // The addresses can change without a change of the network.
-        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-            val now = network to properties.linkAddresses.toSet()
-            val before = known
-            known = now
-            if (before != null && before.first == network && before != now) rebind()
-            providerIs(hasProvider(properties))
-        }
-
-        private fun rebind() {
-            thread(name = "rebind") { Node.core.rebind() }
-        }
-    }
-
-    /** Tells when something has changed with the networks below the VPN. */
-    private val outsideCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = lookSoon()
-        override fun onLost(network: Network) = lookSoon()
-
-        // Android decides about the default network a moment later.
-        private fun lookSoon() {
+        private fun lookSoon(first: Long = 0) {
             try {
-                starter.schedule({ safely(::look) }, 1, TimeUnit.SECONDS)
+                for (delay in longArrayOf(first, 1000)) starter.schedule({ safely(::look) }, delay, TimeUnit.MILLISECONDS)
             } catch (e: RejectedExecutionException) {
                 // The service has ended.
             }
         }
     }
 
-    /** Only used in [starter]. */
-    private var lastBelow: Network? = null
-
-    /** Updates count time only with a network. The default network that [networkCallback] gets can be this VPN itself. */
-    private fun look() {
+    /** The network below the VPN. */
+    private fun below(): Network? {
         val connectivity = getSystemService(ConnectivityManager::class.java)
-        val below = connectivity.activeNetwork?.takeIf {
+        return connectivity.activeNetwork?.takeIf {
             connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
         }
-        // The library asks the lighthouses again at once then, and otherwise only after minutes.
-        if (below != null && lastBelow != null && below != lastBelow) thread(name = "rebind") { Node.core.rebind() }
-        if (below != null) lastBelow = below
+    }
+
+    /** Both are only used in [starter]. */
+    private val changes = NetworkChanges()
+    private var lastBelow: Network? = null
+
+    private fun look() {
+        val found = below()
+        val properties = found?.let(getSystemService(ConnectivityManager::class.java)::getLinkProperties)
+        val addresses = properties?.linkAddresses.orEmpty().map { it.address }.filterNot { it.isLinkLocalAddress }
+        val below = found?.takeIf { addresses.isNotEmpty() }
+        if (below != lastBelow) foreignNames?.networkChanged(below)
+        lastBelow = below
+        if (changes.look(below?.networkHandle, addresses)) thread(name = "rebind") { Node.core.rebind() }
+        properties?.let { providerIs(hasProvider(it)) }
         updates.look(below)
     }
 
     override fun onCreate() {
         super.onCreate()
-        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
-        starter.scheduleWithFixedDelay(::everyMinute, 0, 1, TimeUnit.MINUTES)
-        starter.scheduleWithFixedDelay({ safely(::look) }, 0, LOOK_S, TimeUnit.SECONDS)
         // A request without other wishes leaves out every VPN.
         val outside = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
         getSystemService(ConnectivityManager::class.java).registerNetworkCallback(outside, outsideCallback)
+        starter.scheduleWithFixedDelay(::everyMinute, 0, 1, TimeUnit.MINUTES)
+        starter.scheduleWithFixedDelay({ safely(::look) }, 0, LOOK_S, TimeUnit.SECONDS)
         Node.updates = updates
+        if (Build.VERSION.SDK_INT >= 29) Node.lockdown = ::isLockdownEnabled
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = synchronized(lock) {
@@ -474,7 +467,7 @@ class BokVpnService : VpnService() {
             throw e
         }
         try {
-            return own(other).also { foreignNames = ForeignNames(socket, networkCallback::network, ::newList) }
+            return own(other).also { foreignNames = ForeignNames(socket, ::below, ::newList) }
         } catch (e: Throwable) {
             socket.close()
             throw e
@@ -524,10 +517,10 @@ class BokVpnService : VpnService() {
 
     private fun hasProvider(properties: LinkProperties) = Build.VERSION.SDK_INT >= 28 && properties.privateDnsServerName != null
 
-    /** The callback can be late directly after the start of this service. */
+    /** The last look can be too old at a start of the connection. */
     private fun currentProvider(): Boolean {
         val connectivity = getSystemService(ConnectivityManager::class.java)
-        connectivity.activeNetwork?.let(connectivity::getLinkProperties)?.let { providerIs(hasProvider(it)) }
+        below()?.let(connectivity::getLinkProperties)?.let { providerIs(hasProvider(it)) }
         return synchronized(lock) { provider }
     }
 
@@ -713,9 +706,9 @@ class BokVpnService : VpnService() {
         }
         // Only after the wish is gone, because the guard would restart the VPN otherwise.
         if (guarded) unbindService(guard)
-        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(outsideCallback)
         Node.updates = null
+        Node.lockdown = { false }
         starter.shutdownNow()
         stopper.execute {
             stopNode()

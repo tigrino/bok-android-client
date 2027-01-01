@@ -4,6 +4,7 @@ import net.tigr.bok.core.LookupsOff
 import net.tigr.bok.vpn.Running
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,8 +21,10 @@ class RunningTest {
             for ((off, zone) in LookupsOff.entries.map { it to null } + listOf(null to "bok", null to "lan.example.com", null to null)) {
                 for (apps in listOf(emptySet(), setOf("com.example.a"), setOf("com.example.a", "com.example.b"))) {
                     for (lists in listOf(0, 1, Int.MAX_VALUE)) {
-                        val running = Running(id = id, off = off, zone = zone, excludedApps = apps, lists = lists)
-                        assertEquals(running, Running.parse(running.toJson()))
+                        for (lockdown in listOf(false, true)) {
+                            val running = Running(id = id, off = off, zone = zone, excludedApps = apps, lists = lists, lockdown = lockdown)
+                            assertEquals(running, Running.parse(running.toJson()))
+                        }
                     }
                 }
             }
@@ -30,7 +33,7 @@ class RunningTest {
 
     @Test
     fun nothingRunsByDefault() {
-        assertEquals(Running(id = null, off = null, zone = null, excludedApps = emptySet(), lists = 0), Running())
+        assertEquals(Running(id = null, off = null, zone = null, excludedApps = emptySet(), lists = 0, lockdown = false), Running())
         assertEquals(Running(), Running.parse(Running().toJson()))
     }
 
@@ -56,11 +59,40 @@ class RunningTest {
     /** A field of a wrong type never throws. */
     @Test
     fun wrongTypesNeverThrow() {
-        for (field in listOf("id", "lookups", "off", "zone", "excluded_apps", "lists")) {
+        for (field in listOf("id", "lookups", "off", "zone", "excluded_apps", "lists", "lockdown")) {
             for (value in listOf(JSONObject.NULL, 5, true, "x", JSONObject(), listOf(5, null))) {
                 Running.parse(JSONObject(connected.toJson()).put(field, value).toString())
             }
             Running.parse(JSONObject(connected.toJson()).apply { remove(field) }.toString())
+        }
+    }
+
+    /** Since 1.4.0. A text without the field says the same as before. */
+    @Test
+    fun withoutTheFieldAndroidBlocksNothing() {
+        for (lockdown in listOf(false, true)) {
+            val text = JSONObject(connected.copy(lockdown = lockdown).toJson())
+            if (lockdown) assertTrue("the text has no field lockdown: $text", text.has("lockdown"))
+            text.remove("lockdown")
+            assertEquals(connected, Running.parse(text.toString()))
+        }
+    }
+
+    /** Otherwise the page would claim that Android blocks connections. */
+    @Test
+    fun aWrongTypeDoesNotMeanThatAndroidBlocks() {
+        val text = connected.copy(lockdown = true).toJson()
+        for (value in listOf(JSONObject.NULL, 0, 1, "", "x", JSONObject(), listOf(true))) {
+            assertFalse("$value", Running.parse(JSONObject(text).put("lockdown", value).toString()).lockdown)
+        }
+    }
+
+    /** What cannot be read says nothing about Android either. */
+    @Test
+    fun nothingRunsWithoutLockdown() {
+        val whole = connected.copy(lockdown = true).toJson()
+        for (text in listOf("", "null", "[]", "not JSON") + whole.indices.map { whole.take(it) }) {
+            assertFalse(text, Running.parse(text).lockdown)
         }
     }
 

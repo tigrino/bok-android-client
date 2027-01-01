@@ -367,19 +367,26 @@ can stand still for about 20 seconds.
 
 - **The network below** is `activeNetwork` of Android, if that is no VPN. Its addresses are those of its link properties, without the
   link-local ones. While it has no others, it counts as no network.
-- **When the app looks:** at once when Android reports that the best network for internet access has been chosen, has gone, or has other
-  link properties, a second after any network with internet access has appeared or gone, and every 30 seconds while the device is awake. The
-  last two are only a fallback.
-- **The best network** comes from `registerBestMatchingNetworkCallback` since Android 12, for internet access and without VPNs, and
-  from `registerDefaultNetworkCallback` before. The latter reports the VPN itself since Android 15, although this app is
-  excluded from it. Android calls both only after it has switched, so `rebind` never comes before the new network is in use.
+- **When the app looks:** every time Android reports that a network with internet access, other than a VPN, has appeared, has gone, has other link
+  properties, is about to be given up for a better one, or that Android's check of its internet access has another result. The app looks at once and
+  again a second later, and besides every 30 seconds while the device is awake. Android sends these reports after it has changed the
+  default network, with one exception: a lost network is reported before the next one is in use, so the first look waits for 200 ms then. A change without any
+  report is possible, but rare. The looks every 30 seconds find it.
+- **The reports never say which network is the one below.** They come from `registerNetworkCallback`. The callbacks that seem to fit better are wrong:
+  `registerDefaultNetworkCallback` reports the VPN itself, depending on the version of Android, although this app is excluded from it.
+  `registerBestMatchingNetworkCallback` misses the change to mobile data that is kept ready in the background, unless the app has one more permission.
 - **`NetworkChanges`** compares what a look has found with the last look. `rebind` is called if there is a network, and it is the first one,
   another one, one that follows a time without any, or the same one with other addresses. The order of the addresses does not matter.
 - So one change leads to one call. An address that arrives later, as IPv6 often does, leads to another one. The library has to
   make several calls harmless. Without a node, the call does nothing.
 - `rebind` runs in a thread of its own, because it can take time.
+- There is one `NetworkChanges` for each instance of the service, and it leaves out the link-local addresses itself. The first look of an instance usually
+  calls `rebind` without a node. A look never happens during a start, so no change is used up by a node that does not accept the call yet.
+- Android warns that what it answers directly after a report can be out of date. The second look corrects an old answer.
+- The page of a network can call `rebind` as well, without any change (section 13.5).
 
-Foreign names (section 13.3) use the best network, and the fixed provider for Private DNS is read from it.
+Foreign names (section 13.3) use the network below, and the fixed provider for Private DNS is read from it with each look. Looks run in the
+thread that starts and ends nodes, so they wait during a start and follow directly after it.
 
 ```kotlin
 // core, no Android classes
@@ -516,8 +523,8 @@ page of the network show a hint for `SOON` and `EXPIRED`.
 
 **What Android blocks (since 1.4.0):** with "Block connections without VPN", Android also blocks everything that the VPN does not carry. With a network that
 does not carry all traffic, the device has no normal internet connection then, and nothing in Android says why. The page of the
-connected network says so if `VpnService.isLockdownEnabled` is true, which exists since Android 10. It says nothing if the network carries all
-traffic. `Running` (section 13.7) has the field `lockdown` for it, which is asked each time and not only at the start of the connection.
+connected network says so if `VpnService.isLockdownEnabled` is true, which exists since Android 10. It does not say so if the network carries all
+traffic. If the connection leaves out apps (`Running.excludedApps`), the page also says that these have no connection at all, whatever the network carries. `Running` (section 13.7) has the field `lockdown` for it, which is asked each time and not only at the start of the connection, so an open page changes by itself within seconds.
 
 Deleting a connected network disconnects it. A name cannot be changed later. The networks are read again
 whenever the app becomes visible. Every switch and check box has a label for screen readers.
@@ -846,6 +853,9 @@ Gaps:
 - After a renewal by a reply or an invitation the previous settings are gone. If the new ones do not work, another request is needed. Updates keep them for a while (section 15.4).
 - Without DNS servers in the configuration, names that do not belong to the network are looked up in the network below, also with a full
   tunnel.
+- In a mobile network with IPv6 only, Android can add its translation for IPv4 a moment after the change. The app does not notice that, so a
+  lighthouse with an IPv4 address only can be reached a little later.
+- If the network changes and the same one is back before a start of the connection is finished, the app does not notice it.
 
 Remaining risks:
 
@@ -920,7 +930,7 @@ sentence: "All names in example.com, also those of public websites, lead into th
 `ForeignNames` runs in `:vpn` and serves the other end of the socket pair. A message is `kind (1) | number (4) | content`. Kind 1 is a query, kind 2 the answer with the same number, and
 kind 3 says that there is a new list. Other kinds are ignored.
 
-- **Network below:** the best network of section 5.4 at the time of the query. Without one, the empty answer follows at once. If the network changes, open queries are cancelled and get the empty answer.
+- **Network below:** the network below of section 5.4 at the time of the query. Without one, the empty answer follows at once. If a look finds another network, open queries through a former one are cancelled and get the empty answer.
 - **Android 10 and newer:** `DnsResolver.rawQuery`. It respects Private DNS and uses Android's cache of that network.
 - **Android 8 and 9, and on all versions names in `.local` and names without a dot:** `Network.getAllByName` for the types A and AAAA, with a TTL of 60 seconds. Unlike `rawQuery` it
   uses mDNS and the search domains of the network below, so `printer` is found there as without the VPN. Other types get an answer without content. Android then takes

@@ -20,6 +20,8 @@ data class Running(
     val settings: Int = 0,
     /** Differs after a question about an update has come or gone. */
     val question: Int = 0,
+    /** Android blocks everything that does not go through the VPN. */
+    val lockdown: Boolean = false,
 ) {
     fun toJson(): String = JSONObject()
         .put("id", id ?: JSONObject.NULL)
@@ -30,6 +32,7 @@ data class Running(
         .put("lists", lists)
         .put("settings", settings)
         .put("question", question)
+        .put("lockdown", lockdown)
         .toString()
 
     companion object {
@@ -44,6 +47,7 @@ data class Running(
                 lists = o.getInt("lists"),
                 settings = o.getInt("settings"),
                 question = o.getInt("question"),
+                lockdown = o.has("lockdown") && o.getBoolean("lockdown"),
             )
         } catch (e: JSONException) {
             Running()

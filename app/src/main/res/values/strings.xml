@@ -128,6 +128,8 @@
     <string name="names_no_servers">This network cannot look up names. Ask your administrator.</string>
     <string name="dns_outside">These DNS servers are outside this network, so lookups leave the VPN: %1$s</string>
     <string name="search_domains">Search domains: %1$s</string>
+    <string name="lockdown_hint">Android blocks every connection that does not go through this network, also to the internet, because \"Block connections without VPN\" is switched on.</string>
+    <string name="lockdown_apps_hint">The apps outside the VPN have no connection at all, because \"Block connections without VPN\" is switched on.</string>
     <string name="carries">Goes through this network: %1$s</string>
     <string name="names_outside">This network sets no DNS servers. Names are looked up outside the VPN.</string>
 
