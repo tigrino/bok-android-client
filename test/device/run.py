@@ -17,13 +17,17 @@ each test. Invitations are files in Download, which are opened with Android's fi
 deleted at the end. Reading them with the camera is not tested.
 
 The tests of names change the Private DNS of the device and its browsers, and restore them. They need
-a network connection of the device, but no server has to answer. Some tests of updates of a network switch WLAN and mobile data off
-and on again. Such updates come from the file files/bok-standin of the app, which plays the lighthouse, see FakeBok.kt.
+a network connection of the device, but no server has to answer, except for names_switch. The tests of a change of the network
+and some tests of updates switch WLAN and mobile data off and on again. One of them also drops
+Android's check of internet access for a moment, with iptables, and one adds an address to the WLAN.
+The tests of "Block connections without VPN" switch it on and off. Updates of a network come from the
+file files/bok-standin of the app, which plays the lighthouse, see FakeBok.kt.
 """
 
 import argparse
 import base64
 import collections
+import ipaddress
 import json
 import os
 import re
@@ -32,6 +36,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ElementTree
 
@@ -41,6 +46,7 @@ CHECK = APP + ":check"
 DUMP = "/data/local/tmp/bok-test-screen.xml"
 APK = "/data/local/tmp/bok-test.apk"
 BASE = "no_backup.test"
+WATCH = "/data/local/tmp/bok-test-watch"
 BOOT_ID = "cat /proc/sys/kernel/random/boot_id"
 
 NAME = "Name on this device"
@@ -79,6 +85,10 @@ PROBLEMS = {
     "ambiguous": "Several devices have this name, so only the address works. Ask your administrator",
     "future": "This device has no usable name, only the address works",
 }
+LOCKDOWN = ('Android blocks every connection that does not go through this network, also to the internet, because '
+            '"Block connections without VPN" is switched on')
+LOCKDOWN_APPS = 'The apps outside the VPN have no connection at all, because "Block connections without VPN" is switched on'
+NO_NETWORK = "This device has no network connection"
 FINGERPRINT = "ab" * 32
 
 # Groups, section 14.2
@@ -164,6 +174,8 @@ WITHOUT_SERVERS_DNS = named("net-no-servers-dns", dns={"servers": ["203.0.113.53
 FIXED = named("net-fixed", printer="192.0.2.10")
 PUBLIC_ZONE = named("net-public", confirm=(PUBLIC % "example.org",), zone="example.org")
 INTERNAL = named("net-internal", zone="internal")
+# The node asks for a name outside of the network after each call of rebind.
+FOREIGN = named("net-foreign", "#query-rebind example.com")
 # The service refuses the network from the moment when the test says so.
 TOLD = named("net-told", check_line("recheck-told", ["198.51.100.0/24"], names=names_of()))
 
@@ -448,6 +460,13 @@ class Device:
         found = self.shell("pidof " + process).split()
         return found[0] if found else None
 
+    def sdk(self):
+        return int(self.shell("getprop ro.build.version.sdk"))
+
+    def uptime(self):
+        """Seconds since the start of the device with the time asleep, like the times in the log of the stand-in."""
+        return float(self.shell("cat /proc/uptime").split()[0])
+
     def uid(self):
         found = re.search(r"^package:%s uid:(\d+)" % re.escape(APP),
                           self.shell("pm list packages -U " + APP), re.M)
@@ -585,6 +604,11 @@ class Device:
         """The number of the network that Android uses now, or None. The VPN of the app does not count."""
         found = re.search(r"^\s*Active default network: (\d+)", self.shell("dumpsys connectivity"), re.M)
         return found.group(1) if found else None
+
+    def default_interface(self):
+        """The name of the device of the network that Android uses now, or None."""
+        sample = read_sample(self.shell("dumpsys connectivity"))
+        return sample.networks[sample.default][0] if sample and sample.default else None
 
     def change_network(self):
         """Switches the radios off and on again. For Android, the same WLAN is another network after that."""
@@ -1332,21 +1356,31 @@ class App:
             self.stored[FETCHING.name] = new.pop()
             self.keep()
         screen = self.with_networks(FETCHING, *others)
+        self.begin_log()
+        return screen
+
+    def begin_log(self):
+        """What the stand-in logs is only counted from here on."""
         self.logs += 1
         self.device.shell("log -t %s begin-%d-%d" % (TAG, os.getpid(), self.logs))
-        return screen
 
     def tell(self, *lines):
         """Replaces the lines that the stand-in reads while it runs. They have to be there as a whole at any time."""
         text = base64.b64encode("\n".join(lines).encode()).decode()
         self.device.as_app("mkdir -p files; echo %s | base64 -d > %s.new; mv %s.new %s" % (text, *[STANDIN_FILE] * 3))
 
-    def log(self):
-        """What the stand-in has logged since the test has begun, or since a restart of the device."""
+    def log(self, complete=False):
+        """What the stand-in has logged since the test has begun, or since a restart of the device. complete: fails if a part may be missing."""
         lines = self.device.shell("logcat -d -b main -v brief -s %s" % TAG, timeout=60).splitlines()
         mark = "begin-%d-%d" % (os.getpid(), self.logs)
         begin = max((number for number, line in enumerate(lines) if line.rstrip().endswith(mark)), default=-1)
+        check(begin >= 0 or not complete, "the log of Android does not reach back to the begin of the test")
         return lines[begin + 1:]
+
+    def rebinds(self):
+        """The times of all calls of rebind since begin_log, in seconds since the start of the device."""
+        found = (re.search(r"\brebind at=(\d+)", line) for line in self.log(complete=True))
+        return [int(call.group(1)) / 1e9 for call in found if call]
 
     def starts(self, mark):
         """How often the library was called to start the settings with this mark."""
@@ -1503,6 +1537,37 @@ class App:
         self.device.tap(self.entry(net))
         return self.device.wait_screen(lambda s: s.button("Back") and not on_home(s) and s.has(net.name), 10, "the page of the network")
 
+    def answers(self, since):
+        """The lengths of the answers to the lookups of the stand-in since this time, in seconds since the start of the device."""
+        found = (re.search(r"\banswer length=(-?\d+) at=(\d+)", line) for line in self.log(complete=True))
+        return [int(answer.group(1)) for answer in found if answer and int(answer.group(2)) / 1e9 >= since]
+
+    def wait_answer(self, since, when):
+        """Waits for a DNS message. The empty answer is none, but it can come before if an address follows later and cancels a lookup."""
+        try:
+            wait_until(lambda: any(length >= 12 for length in self.answers(since)), 20, "an answer")
+        except Fail:
+            raise Fail("%s, a foreign name gets no answer with content. Lengths: %s" % (when, self.answers(since) or "none")) from None
+
+    def last_start(self):
+        """The time of the last call that started a node, in seconds since the start of the device, or None."""
+        found = [re.search(r"\bstartNames .*\bat=(\d+)", line) for line in self.log(complete=True)]
+        return max((int(call.group(1)) / 1e9 for call in found if call), default=None)
+
+    def page_texts(self):
+        """All texts of the page, from the top to the end."""
+        texts, last = [], None
+        for _ in range(4):
+            self.device.scroll(self.device.screen(), False)
+        for _ in range(12):
+            screen = self.device.screen()
+            if screen.texts() == last:
+                break
+            last = screen.texts()
+            texts += last
+            self.device.scroll(screen, True)
+        return texts
+
     def back(self, screen):
         self.device.tap(screen.button("Back"))
         return self.leave()
@@ -1545,6 +1610,281 @@ def file_id(path):
     """The id in the name of a file, or None."""
     found = re.search(r"[0-9a-f]{8}-[0-9a-f-]{27}", os.path.basename(path))
     return found.group() if found else None
+
+
+# Changes of the network
+
+# What Android says about its networks. begin and end: the time before and after it was asked, in seconds since the start of the device.
+# default: the number of the network below the VPN, or None. networks: number -> (device, addresses that are not link-local).
+Sample = collections.namedtuple("Sample", "begin end default networks")
+LATE = 2  # Seconds from the switch until rebind is called. Some switches are only seen by the look a second after the report of Android. The
+          # fallback of section 5.4 would need up to 30.
+
+
+def read_sample(text, begin=0.0, end=0.0):
+    """Reads the output of dumpsys connectivity. None if it does not describe the default network."""
+    default = re.search(r"^\s*Active default network: (\w+)", text, re.M)
+    if not default:
+        return None
+    default = default.group(1) if default.group(1).isdigit() else None
+    networks = {}
+    for line in text.splitlines():
+        number = re.search(r"\bnetwork\{(\d+)\}", line)
+        found = re.search(r"InterfaceName: (\S+) .*?LinkAddresses: \[([^\]]*)\]", line)
+        if line.lstrip().startswith("NetworkAgentInfo") and number and found:
+            addresses = (ipaddress.ip_address(re.split("[/%]", part)[0]) for part in re.split(r"[\s,]+", found.group(2)) if part)
+            networks[number.group(1)] = found.group(1), frozenset(a for a in addresses if not a.is_link_local)
+    return Sample(begin, end, default, networks) if default is None or default in networks else None
+
+
+def below(sample):
+    """The network below the VPN with its addresses. A network without any does not count, section 5.4."""
+    addresses = sample.networks[sample.default][1] if sample.default else None
+    return (sample.default, addresses) if addresses else None
+
+
+class NetworkWatch:
+    """Asks Android for its networks again and again in the background."""
+
+    def __init__(self, device, seconds):
+        self.device = device
+        self.seconds = seconds
+
+    def __enter__(self):
+        command = ("touch %s; end=$(($(date +%%s) + %d)); while [ -e %s ] && [ $(date +%%s) -lt $end ]; do read a x < /proc/uptime; "
+                   "d=$(dumpsys connectivity | grep -E '^ *(Active default network: |NetworkAgentInfo)'); read b x < /proc/uptime; "
+                   'echo "@ $a $b"; echo "$d"; sleep 0.1; done' % (WATCH, self.seconds, WATCH))
+        self.output = tempfile.TemporaryFile()  # A pipe would become full.
+        self.process = subprocess.Popen([self.device.adb, "-s", self.device.serial, "shell", command], stdin=subprocess.DEVNULL,
+                                        stdout=self.output, stderr=subprocess.DEVNULL)
+        try:
+            wait_until(lambda: os.fstat(self.output.fileno()).st_size, 15, "the observation of the networks has begun")
+        except Fail:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        try:
+            self.device.shell("rm -f " + WATCH)
+        finally:
+            self.process.kill()
+            self.process.wait()
+            self.output.close()
+
+    def samples(self):
+        """Ends the observation and returns what it has seen."""
+        check(self.process.poll() is None, "the observation of the networks ended too early")
+        self.device.shell("rm -f " + WATCH)
+        try:
+            self.process.wait(15)
+        except subprocess.TimeoutExpired:
+            raise Fail("the observation of the networks did not end") from None
+        self.output.seek(0)
+        result = []
+        for part in re.split(r"^@ ", self.output.read().decode("utf-8", "replace"), flags=re.M)[1:]:
+            times, _, text = part.partition("\n")
+            result.append(read_sample(text, *map(float, times.split())))
+        result = [sample for sample in result if sample]
+        check(len(result) > 1, "dumpsys connectivity does not describe the networks")
+        return result
+
+
+def check_rebinds(app, samples, connected=None, ready=0.0):
+    """5.4: each change of the network below the VPN leads to a call of rebind soon after it, and nothing else does. connected: the time
+    when the VPN was connected, if that was during the observation. The first look may lead to a call as well. ready: the end of a start,
+    which the looks wait for."""
+    calls = [call for call in app.rebinds() if samples[0].begin <= call <= samples[-1].end]
+    windows = []  # begin, end, and how many calls there may be
+    if connected:
+        windows.append((samples[0].begin, connected + LATE, 1))
+    told = ["%.1f: %s" % (0, below(samples[0]) and below(samples[0])[0])]
+    steps = [(old, new) for old, new in zip(samples, samples[1:]) if below(old) != below(new)]
+    for number, (old, new) in enumerate(steps):
+        told.append("%.1f: %s" % (new.end - samples[0].begin, below(new) and below(new)[0]))
+        if not below(new):
+            continue
+        # Addresses can have come one after the other between two questions.
+        now = below(new)[1]
+        had = old.networks.get(new.default, ("", frozenset()))[1]
+        if below(old) and old.default == new.default:
+            most = len(had ^ now)
+        else:
+            most = 1 + len(had ^ now) if had else len(now)
+        begin, end = old.begin if new.end >= ready else ready, max(new.end, ready) + LATE
+        windows.append((old.begin, end, most))
+        # What has gone again at once may have been overlooked.
+        until = steps[number + 1][0].begin if number + 1 < len(steps) else samples[-1].end
+        if until - max(new.begin, ready) >= 1:
+            check(any(begin - 0.05 <= call <= end for call in calls), "no call of rebind within %d s after the network %s. %s"
+                  % (LATE, new.default, history(samples, calls, told)))
+    for call in calls:
+        check(any(begin - 0.05 <= call <= end for begin, end, _ in windows), "rebind was called without a change of the network, or before "
+              "Android has used the new one, or too late. %s" % history(samples, calls, told))
+    most = sum(window[2] for window in windows)
+    check(len(calls) <= most, "%d calls of rebind instead of at most %d. %s" % (len(calls), most, history(samples, calls, told)))
+    if any(new.end - old.begin > 2 for old, new in steps):
+        raise Skip("the device is too slow, the moment of the switch is not known well enough")
+
+
+def history(samples, calls, told):
+    """For the message of a failure."""
+    return "Networks: %s. Calls: %s. In seconds since the begin" % (
+        ", ".join(told), ", ".join("%.1f" % (call - samples[0].begin) for call in calls) or "none")
+
+
+class Radios:
+    """Switches WLAN and mobile data, and restores them at the end."""
+
+    def __init__(self, device):
+        self.device = device
+        self.flying = False
+
+    def __enter__(self):
+        def setting(name):
+            return self.device.shell("settings get global " + name)
+
+        self.radios = [radio for radio, name in (("wifi", "wifi_on"), ("data", "mobile_data")) if setting(name) not in ("0", "null")]
+        if setting("airplane_mode_on") == "1" or not self.radios or not self.device.default_network():
+            raise Skip("the device has no network that can be switched off")
+        if "wifi" in self.radios:
+            # After an earlier test it can take a moment until Android uses the WLAN again.
+            try:
+                wait_until(lambda: (self.device.default_interface() or "").startswith("wlan"), 30, "the device uses its WLAN")
+            except Fail:
+                pass
+        self.interface = self.device.default_interface()
+        return self
+
+    def __exit__(self, kind, *_):
+        if self.flying:
+            self.flight(False)
+        self.switch(True)
+        try:
+            wait_until(lambda: self.device.default_interface() == self.interface, 60, "the device uses its former network again")
+        except Fail:
+            if kind is None:
+                raise
+
+    def need_both(self):
+        """For tests of a change from WLAN to mobile data or back."""
+        if len(self.radios) < 2 or not (self.interface or "").startswith("wlan"):
+            raise Skip("the device does not use its WLAN with mobile data beside it")
+
+    def to_mobile(self):
+        """Switches the WLAN off, and returns the number of the network that follows."""
+        self.switch(False, "wifi")
+        try:
+            wait_until(lambda: self.device.default_interface() not in (None, self.interface), 20, "mobile data")
+        except Fail:
+            raise Skip("the device does not change from WLAN to mobile data") from None
+        return self.device.default_network()
+
+    def to_wlan(self):
+        """Switches the WLAN on again, and waits until Android uses it."""
+        self.switch(True, "wifi")
+        try:
+            wait_until(lambda: self.device.default_interface() == self.interface, 60, "the WLAN")
+        except Fail:
+            raise Skip("the device does not return to its WLAN") from None
+
+    def wait_background(self):
+        """Waits until Android keeps mobile data only ready in the background, which it does 30 seconds after the change to the WLAN.
+        False if it does not do so."""
+        def look():
+            lines = [line for line in self.device.agents() if line.lstrip().startswith("NetworkAgentInfo") and "Transports: CELLULAR " in line]
+            return lines and not any(re.search(r"[ &]FOREGROUND\b", line) for line in lines)
+
+        try:
+            return bool(wait_until(look, 50, "mobile data in the background", 1))
+        except Fail:
+            return False
+
+    def switch(self, on, *radios):
+        self.device.shell("; ".join("svc %s %s" % (radio, "enable" if on else "disable") for radio in radios or self.radios))
+
+    def flight(self, on):
+        self.flying = on
+        if self.device.sdk() >= 29:
+            self.device.shell("cmd connectivity airplane-mode " + ("enable" if on else "disable"))
+        else:
+            self.device.shell("settings put global airplane_mode_on %d; am broadcast -a android.intent.action.AIRPLANE_MODE --ez state %s"
+                              % (on, "true" if on else "false"))
+
+    def wait_none(self):
+        try:
+            wait_until(lambda: self.device.default_network() is None, 20, "the device has no network")
+        except Fail:
+            raise Skip("the device has a network that cannot be switched off") from None
+
+    def wait_other(self, seconds, *former):
+        """Waits for a default network that is none of these."""
+        return wait_until(lambda: self.device.default_network() not in (None, *former), seconds, "the device has another network")
+
+
+class NoWeb:
+    """Drops connections to web servers over one network, so that Android's check of its internet access does not end. adb does not use them."""
+
+    def __init__(self, device, interface):
+        self.device = device
+        self.rules = ["%s -w -%%s OUTPUT -o %s -p tcp --dport %d -j DROP" % (tool, interface, port)
+                      for tool in ("iptables", "ip6tables") for port in (80, 443)]
+
+    def change(self, action):
+        return self.device.shell("; ".join("%s 2>/dev/null && echo done" % (rule % action) for rule in self.rules)).split().count("done")
+
+    def __enter__(self):
+        if self.change("I") != len(self.rules):
+            self.__exit__()
+            raise Skip("the connections of Android's check cannot be dropped")
+        return self
+
+    def __exit__(self, *_):
+        self.change("D")
+
+
+class Lockdown:
+    """Always-on VPN and "Block connections without VPN" for the app. Android reads its two settings only when it starts, so this makes the
+    same call as the page in Android's settings. The number of the call depends on the version. The call before it only asks whether an
+    app supports always-on VPN, and its answers show whether the numbers are right."""
+
+    CALLS = {27: ("connectivity", 48), 28: ("connectivity", 48), 29: ("connectivity", 47), 30: ("connectivity", 43),
+             31: ("vpn_management", 12), 32: ("vpn_management", 12), 33: ("vpn_management", 15), 34: ("vpn_management", 15),
+             35: ("vpn_management", 15), 36: ("vpn_management", 15)}
+
+    def __init__(self, device):
+        self.device = device
+
+    def __enter__(self):
+        sdk = self.device.sdk()
+        if sdk not in self.CALLS:
+            raise Skip("the test does not know how to switch on always-on VPN in this version of Android")
+        self.service, self.number = self.CALLS[sdk]
+        self.more = " i32 -1" if sdk >= 29 else ""  # no list of apps that are not blocked
+        if self.device.shell("settings get secure always_on_vpn_app") not in ("null", ""):
+            raise Skip("the device already uses always-on VPN")
+        if [self.call(self.number - 1, "i32 0 s16 " + name) for name in (APP, "no.such.app")] != [1, 0]:
+            raise Skip("always-on VPN has another number in this version of Android")
+        return self
+
+    def __exit__(self, *_):
+        # This also ends the connection. An app is null, which is written as the length -1.
+        cleared = self.call(self.number, "i32 0 i32 -1 i32 0" + self.more)
+        self.device.shell("settings delete secure always_on_vpn_app; settings delete secure always_on_vpn_lockdown; "
+                          "settings delete secure always_on_vpn_lockdown_whitelist; appops set %s ACTIVATE_VPN allow" % APP)
+        check(cleared == 1, "always-on VPN could not be switched off, the device must be restarted")
+
+    def call(self, number, values):
+        """The answer of a call that returns a boolean, or None after an error."""
+        answer = self.device.shell("service call %s %d %s" % (self.service, number, values))
+        found = re.search(r"Parcel\(\s*00000000 ([0-9a-f]{8})\b", answer)
+        return int(found.group(1), 16) if found else None
+
+    def set(self, lockdown):
+        """Makes the app the always-on VPN. lockdown: connections without VPN are blocked."""
+        done = self.call(self.number, "i32 0 s16 %s i32 %d%s" % (APP, lockdown, self.more))
+        found = [self.device.shell("settings get secure always_on_vpn_" + name) for name in ("app", "lockdown")]
+        check(done == 1 and found == [APP, "%d" % lockdown], "Android does not take over always-on VPN: %s, %s" % (done, found))
 
 
 # Tests. The names on the command line are those of the functions without "test_".
@@ -4719,6 +5059,352 @@ def test_settings_reboot(app):
     app.fell_back(5, "activation")
 
 
+# Change of the network
+
+
+def test_rebind_switch(app):
+    """5.4: from WLAN to mobile data that Android keeps in the background, and back. One call of rebind, within two seconds of each switch."""
+    device = app.device
+    with Radios(device) as radios:
+        radios.need_both()
+        app.connect(ALPHA, app.with_networks(ALPHA))
+        index = device.index(ALPHA.address)
+        time.sleep(5)  # The first look.
+        app.begin_log()
+        with NetworkWatch(device, 300) as watch:
+            time.sleep(35)
+            background = radios.wait_background()
+            mobile = radios.to_mobile()
+            time.sleep(LATE + 2)
+            radios.switch(True, "wifi")
+            try:
+                returned = radios.wait_other(60, mobile)
+            except Fail:
+                returned = False
+            time.sleep(LATE + 2)
+            samples = watch.samples()
+        check_rebinds(app, samples)
+        check(device.index(ALPHA.address) == index, "the VPN was connected again")
+        if not background:
+            raise Skip("Android does not keep mobile data in the background, the rest is right")
+        if not returned:
+            raise Skip("the device does not return to its WLAN, the change to mobile data is right")
+
+
+def test_rebind_checked(app):
+    """5.4: Android uses a new WLAN only after the check of its internet access. rebind is called then, and not when the WLAN appears."""
+    device = app.device
+    with Radios(device) as radios:
+        radios.need_both()
+        app.with_networks(ALPHA)
+        mobile = radios.to_mobile()
+        app.connect(ALPHA, app.home())
+        time.sleep(5)  # The first look.
+        app.begin_log()
+
+        def present(sample):
+            return any(name == radios.interface and addresses for name, addresses in sample.networks.values())
+
+        def appeared():
+            sample = read_sample(device.shell("dumpsys connectivity"))
+            return sample and present(sample)
+
+        with NetworkWatch(device, 240) as watch:
+            time.sleep(1)
+            with NoWeb(device, radios.interface):
+                radios.switch(True, "wifi")
+                try:
+                    wait_until(appeared, 40, "the WLAN")
+                except Fail:
+                    raise Skip("the device does not return to its WLAN") from None
+                time.sleep(5)
+            try:
+                returned = radios.wait_other(60, mobile)
+            except Fail:
+                returned = False
+            time.sleep(LATE + 2)
+            samples = watch.samples()
+        check_rebinds(app, samples)
+        if not returned:
+            raise Skip("Android does not use the WLAN, its check did not succeed")
+        first = next(sample for sample in samples if present(sample))
+        used = next(sample for sample in samples if sample.default == samples[-1].default)
+        if used.begin - first.end < LATE + 1:
+            raise Skip("Android has used the WLAN without waiting for its check")
+
+
+def test_rebind_starting(app):
+    """5.4: a change during a start is told to the library directly after the start, and not before."""
+    device = app.device
+    with Radios(device) as radios:
+        radios.need_both()
+        screen = app.with_networks(SLOW)
+        app.begin_log()
+        with NetworkWatch(device, 120) as watch:
+            time.sleep(1)
+            app.connect(SLOW, screen)
+            begin = wait_until(app.last_start, 10, "the start of the node")
+            ready = begin + SLOW_SECONDS
+            radios.to_mobile()
+            time.sleep(max(0.0, ready - device.uptime()) + LATE + 2)
+            samples = watch.samples()
+        switched = next(sample for sample in samples if sample.default == samples[-1].default)
+        if switched.end > ready - 0.5:
+            raise Skip("the device is too slow, the start had already ended")
+        early = [call for call in app.rebinds() if begin + 0.05 < call < ready - 0.05]
+        check(not early, "rebind was called during the start, where it does nothing")
+        check_rebinds(app, samples, ready, ready)
+
+
+def test_rebind_idle(app):
+    """5.4: while nothing changes, the looks every 30 seconds lead to no call of rebind."""
+    device = app.device
+    with Radios(device):
+        screen = app.with_networks(ALPHA)
+        app.begin_log()
+        with NetworkWatch(device, 150) as watch:
+            app.connect(ALPHA, screen)
+            connected = device.uptime()
+            time.sleep(65)
+            samples = watch.samples()
+        check(below(samples[-1]), "the device has no network")
+        check_rebinds(app, samples, connected)
+
+
+def test_rebind_without_network(app):
+    """5.4: connected without a network, the library hears nothing until there is one, and then at once."""
+    device = app.device
+    with Radios(device) as radios:
+        app.with_networks(ALPHA)
+        radios.switch(False)
+        radios.wait_none()
+        app.begin_log()
+        with NetworkWatch(device, 180) as watch:
+            app.connect(ALPHA, app.home())
+            time.sleep(LATE + 2)
+            radios.switch(True)
+            radios.wait_other(60)
+            time.sleep(12)  # The WLAN may follow after mobile data.
+            samples = watch.samples()
+        check(not below(samples[0]), "there was a network before the connection")
+        check_rebinds(app, samples)
+
+
+def test_rebind_address(app):
+    """5.4: another address in the same network leads to a call of rebind, and so does its end. A link-local one does not."""
+    device = app.device
+    with Radios(device) as radios:
+        if not (radios.interface or "").startswith("wlan"):
+            raise Skip("Android takes over new addresses only in a WLAN")
+        app.connect(ALPHA, app.with_networks(ALPHA))
+        time.sleep(5)  # The first look.
+        addresses = ("169.254.7.7", "198.51.100.77")
+
+        def known(address):
+            return any(re.search(r"InterfaceName: %s .*[\s,\[]%s/32" % (radios.interface, re.escape(address)), line) for line in device.agents())
+
+        app.begin_log()
+        try:
+            with NetworkWatch(device, 180) as watch:
+                time.sleep(1)
+                for address in addresses:
+                    device.shell("ip addr add %s/32 dev %s" % (address, radios.interface))
+                    try:
+                        wait_until(lambda: known(address), 10, "Android knows the new address")
+                    except Fail:
+                        raise Skip("Android does not take over an address that the test adds") from None
+                    time.sleep(LATE + 2)
+                    device.shell("ip addr del %s/32 dev %s" % (address, radios.interface))
+                    wait_until(lambda: not known(address), 10, "Android has forgotten the address")
+                    time.sleep(LATE + 2)
+                samples = watch.samples()
+        finally:
+            for address in addresses:
+                device.shell("ip addr del %s/32 dev %s 2>/dev/null" % (address, radios.interface))
+        check(any(below(s) and ipaddress.ip_address(addresses[1]) in below(s)[1] for s in samples), "the observation has missed the address")
+        check_rebinds(app, samples)
+
+
+def test_rebind_flight_mode(app):
+    """5.4: in flight mode there is no call of rebind, and after it one for the network that follows."""
+    device = app.device
+    with Radios(device) as radios:
+        app.connect(ALPHA, app.with_networks(ALPHA))
+        time.sleep(5)  # The first look.
+        app.begin_log()
+        with NetworkWatch(device, 180) as watch:
+            time.sleep(1)
+            radios.flight(True)
+            radios.wait_none()
+            time.sleep(LATE + 2)
+            radios.flight(False)
+            radios.wait_other(60)
+            time.sleep(12)  # The WLAN may follow after mobile data.
+            samples = watch.samples()
+        check_rebinds(app, samples)
+        check(device.tun(ALPHA.address), "the network is not connected any more")
+
+
+def looks_up(device, name):
+    """True if the device itself finds the address of a name, without a VPN."""
+    try:
+        return device.shell("ping -c 1 -W 1 " + name, timeout=40).startswith("PING")
+    except Fail:
+        return False
+
+
+def without_dns(device, radios):
+    """The reason if no DNS server answers in the WLAN or with mobile data, otherwise None. Begins and ends in the WLAN, without a VPN.
+    Uses another name than the stand-in, whose answer would be in Android's cache then."""
+    if not looks_up(device, "example.org"):
+        return "no DNS server answers in the WLAN"
+    radios.to_mobile()
+    answered = looks_up(device, "example.org")
+    radios.to_wlan()
+    return None if answered else "no DNS server answers with mobile data"
+
+
+def test_names_switch(app):
+    """13.3: foreign names are answered by the network below, also after the change to mobile data from the background, and after the way back."""
+    device = app.device
+    with Radios(device) as radios:
+        radios.need_both()
+        app.with_networks(FOREIGN)
+        reason = without_dns(device, radios)
+        if reason:
+            raise Skip(reason)
+        app.begin_log()
+        app.connect(FOREIGN, app.home())
+        device.wait_screen(lambda s: s.word("Connected"), 8, "Connected on the home screen")
+        time.sleep(5)  # The first look.
+        begin = device.uptime()
+        app.open_page(FOREIGN)  # Without a list, this leads to a call of rebind, section 13.5.
+        app.wait_answer(begin, "before the change")
+        app.leave()
+        background = radios.wait_background()
+        time.sleep(12)  # No lookup is open any more.
+        begin = device.uptime()
+        radios.to_mobile()
+        app.wait_answer(begin, "after the change to mobile data")
+        time.sleep(12)
+        begin = device.uptime()
+        radios.to_wlan()
+        app.wait_answer(begin, "after the way back to the WLAN")
+        if not background:
+            raise Skip("Android does not keep mobile data in the background, the rest is right")
+
+
+def page_about_lockdown(app, net, when, *wanted):
+    """The page of a network, opened from the home screen and left again, has these sentences about what Android blocks and no others."""
+    app.open_page(net)
+    if wanted:
+        app.see(*wanted)
+    time.sleep(3)
+    texts = app.page_texts()
+    for text in (LOCKDOWN, LOCKDOWN_APPS):
+        check(any(text in t for t in texts) == (text in wanted), "%s, %s: the page %s: %s"
+              % (net.name, when, "does not say" if text in wanted else "says", text))
+    app.leave()
+
+
+def connect_from_home(app, net):
+    app.connect(net, app.home())
+    app.device.wait_screen(lambda s: s.word("Connected") and s.toggle(net.name).checked, 8, "Connected on the home screen")
+
+
+def test_lockdown(app):
+    """8: with "Block connections without VPN", the page says what Android blocks: while connected, without all traffic, since Android 10."""
+    device = app.device
+    app.with_networks(ALPHA, FULL)
+    with Lockdown(device) as lockdown:
+        says = (LOCKDOWN,) if device.sdk() >= 29 else ()
+        connect_from_home(app, ALPHA)
+        page_about_lockdown(app, ALPHA, "without always-on VPN")
+        lockdown.set(False)
+        page_about_lockdown(app, ALPHA, "always-on VPN that blocks nothing")
+        index = device.index(ALPHA.address)
+        if says:
+            # An open page changes by itself.
+            app.open_page(ALPHA)
+            lockdown.set(True)
+            app.seek(lambda s: s.has(LOCKDOWN), "the open page says what Android blocks", 12)
+            lockdown.set(False)
+            device.wait_screen(lambda s: not s.has(LOCKDOWN), 12, "the open page does not say any more that Android blocks")
+            app.leave()
+        lockdown.set(True)
+        page_about_lockdown(app, ALPHA, "blocked since the connection", *says)
+        page_about_lockdown(app, FULL, "not connected")
+        lockdown.set(False)
+        page_about_lockdown(app, ALPHA, "not blocked any more")
+        check(device.index(ALPHA.address) == index, "the VPN was connected again")
+        lockdown.set(True)
+        connect_from_home(app, FULL)
+        page_about_lockdown(app, FULL, "all traffic")
+        page_about_lockdown(app, ALPHA, "another network is connected")
+        app.switch(FULL, False, app.home())
+        app.wait_no_tun()
+        page_about_lockdown(app, ALPHA, "nothing is connected")
+        connect_from_home(app, ALPHA)
+        page_about_lockdown(app, ALPHA, "blocked before the connection", *says)
+
+
+def test_lockdown_apps(app):
+    """8: the page says that apps outside the VPN have no connection: with lockdown, whatever the network carries, if the connection has such apps."""
+    device = app.device
+    app.with_networks(ALPHA, FULL)
+    with Lockdown(device) as lockdown:
+        since_10 = device.sdk() >= 29
+        connect_from_home(app, FULL)
+        lockdown.set(True)
+        exclude_first_app(app, FULL)
+        page_about_lockdown(app, FULL, "the choice is newer than the connection")
+        app.switch(FULL, False, app.home())
+        app.wait_no_tun()
+        page_about_lockdown(app, FULL, "not connected")
+        connect_from_home(app, FULL)
+        page_about_lockdown(app, FULL, "all traffic, and an app outside", *((LOCKDOWN_APPS,) if since_10 else ()))
+        lockdown.set(False)
+        page_about_lockdown(app, FULL, "an app outside, but nothing is blocked")
+        lockdown.set(True)
+        exclude_first_app(app, ALPHA)
+        connect_from_home(app, ALPHA)
+        page_about_lockdown(app, ALPHA, "not all traffic, and an app outside", *((LOCKDOWN, LOCKDOWN_APPS) if since_10 else ()))
+
+
+def test_lockdown_switch(app):
+    """5.4, 13.3: with lockdown, Android before 12 does not name the network below. The home screen, rebind and foreign names work all the same."""
+    device = app.device
+
+    def still_connected(when):
+        def right(screen):
+            return screen.word("Connected") and not screen.says(NO_NETWORK)
+
+        device.wait_screen(right, 10, when + ": Connected on the home screen")
+        stays(lambda: right(device.screen()), 4, when + ": the home screen does not say Connected any more")
+
+    with Radios(device) as radios, Lockdown(device) as lockdown:
+        radios.need_both()
+        app.with_networks(FOREIGN)
+        reason = without_dns(device, radios)
+        connect_from_home(app, FOREIGN)
+        time.sleep(5)  # The first look.
+        app.begin_log()
+        with NetworkWatch(device, 240) as watch:
+            time.sleep(1)
+            lockdown.set(True)  # This is no change of the network.
+            still_connected("with lockdown")
+            for change, when in ((radios.to_mobile, "after the change to mobile data"), (radios.to_wlan, "after the way back to the WLAN")):
+                begin = device.uptime()
+                change()
+                if not reason:
+                    app.wait_answer(begin, when)
+                still_connected(when)
+            samples = watch.samples()
+        check_rebinds(app, samples)
+        if reason:
+            raise Skip(reason + ", the rest is right")
+
+
 USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, test_check_crash,
          test_full_tunnel, test_start_error, test_node_error, test_replace, test_replace_refused,
          test_quick_toggling, test_slow_start, test_replace_starting, test_crash_in_foreground,
@@ -4733,7 +5419,9 @@ USUAL = [test_import_refused, test_import_full, test_screenshots, test_connect, 
          test_groups_import, test_groups_join, test_groups_page, test_groups_devices,
          test_device_copy, test_browser, test_browser_conditions,
          test_settings_used, test_settings_question, test_settings_choices, test_settings_replaced, test_settings_refused,
-         test_settings_start_error, test_settings_process_dies, test_settings_sentence, test_settings_invite, test_settings_secrets]
+         test_settings_start_error, test_settings_process_dies, test_settings_sentence, test_settings_invite, test_settings_secrets,
+         test_rebind_switch, test_rebind_checked, test_rebind_idle, test_rebind_without_network, test_rebind_address,
+         test_names_switch, test_lockdown, test_lockdown_apps, test_lockdown_switch]
 MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_discard,
         test_disconnect_while_waiting, test_notification_action,
         test_excluded_app, test_delete, test_consent, test_update,
@@ -4750,7 +5438,8 @@ MORE = [test_replace_refused_dns, test_small_mtu, test_remove_unreadable, test_d
         test_groups_expired,
         test_settings_questions, test_settings_notification, test_settings_node_ends, test_settings_given_up, test_settings_interrupted,
         test_settings_expired, test_settings_meanwhile, test_settings_renewed, test_settings_deleted, test_settings_storage,
-        test_settings_app_update, test_settings_unreached, test_settings_both_crash, test_settings_both_fail, test_settings_finished]
+        test_settings_app_update, test_settings_unreached, test_settings_both_crash, test_settings_both_fail, test_settings_finished,
+        test_rebind_starting, test_rebind_flight_mode]
 SLOWEST = [test_reboot, test_settings_reboot]
 
 
@@ -4848,6 +5537,9 @@ def main():
     # Nothing is changed or deleted before these checks.
     try:
         device.become_root()
+        # After a restart, Android 8 and 9 end the app once more when the user is unlocked, if its data were deleted before.
+        wait_until(lambda: "RUNNING_UNLOCKED" in device.shell("am get-started-user-state 0"), 120,
+                   "the user of the device is unlocked. Is there a screen lock?", 1)
         emulator = "1" in (device.shell("getprop ro.kernel.qemu"), device.shell("getprop ro.boot.qemu"))
         if not emulator and not options.wipe:
             sys.exit("this is not an emulator. --wipe allows to delete the data of the app on it")
@@ -4875,7 +5567,7 @@ def main():
             settings.restore()
             device.shell("setprop debug.bok.standin 0; am force-stop " + APP)
             device.shell("pm clear " + APP)
-            device.shell("appops set %s ACTIVATE_VPN default; rm -f %s %s/bok-test-*" % (APP, DUMP, DOWNLOADS))
+            device.shell("appops set %s ACTIVATE_VPN default; rm -f %s %s %s/bok-test-*" % (APP, DUMP, WATCH, DOWNLOADS))
         except Fail as error:
             print("the device could not be restored completely: %s" % error)
     print("%d passed, %d failed, %d skipped, %.0f s" % (
