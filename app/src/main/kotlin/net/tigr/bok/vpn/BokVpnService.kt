@@ -46,6 +46,7 @@ import net.tigr.bok.data.NetworkStore
 import net.tigr.bok.data.Problem
 import net.tigr.bok.data.Wish
 import net.tigr.bok.explain
+import net.tigr.bok.networkBelow
 import net.tigr.bok.data.Network as StoredNetwork
 
 /**
@@ -173,13 +174,7 @@ class BokVpnService : VpnService() {
         }
     }
 
-    /** The network below the VPN. */
-    private fun below(): Network? {
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        return connectivity.activeNetwork?.takeIf {
-            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
-        }
-    }
+    private fun below(): Network? = getSystemService(ConnectivityManager::class.java).networkBelow()
 
     /** Both are only used in [starter]. */
     private val changes = NetworkChanges()

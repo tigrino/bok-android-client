@@ -54,6 +54,7 @@ import net.tigr.bok.data.RequestListing
 import net.tigr.bok.data.RequestStore
 import net.tigr.bok.data.Summary
 import net.tigr.bok.data.Wish
+import net.tigr.bok.networkBelow
 import net.tigr.bok.vpn.BokVpnService
 import net.tigr.bok.vpn.CheckService
 import net.tigr.bok.vpn.ControlService
@@ -273,9 +274,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         if (asked !== command) return
         reportedId = id
-        // This app is outside its own VPN, so this is the network below it.
         val connectivity = app.getSystemService(ConnectivityManager::class.java)
-        val network = connectivity.activeNetwork
+        val network = connectivity.networkBelow()
         val provider = if (Build.VERSION.SDK_INT >= 28) network?.let(connectivity::getLinkProperties)?.privateDnsServerName else null
         val health = tracker.update(status, network?.networkHandle, SystemClock.elapsedRealtime())
         val waiting = command?.takeIf {

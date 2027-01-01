@@ -21,3 +21,13 @@ class NetworkChanges {
         return changed
     }
 }
+
+/** The best one first, as Android ranks them. */
+enum class Medium { ETHERNET, WIFI, OTHER, MOBILE }
+
+/** A network with internet access that is no VPN. [validated]: Android has checked the access with success. */
+data class Candidate(val network: Long, val validated: Boolean, val medium: Medium)
+
+/** The network that Android most likely uses. */
+fun bestNetwork(candidates: List<Candidate>): Long? =
+    candidates.minWithOrNull(compareBy({ !it.validated }, { it.medium }))?.network

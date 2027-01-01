@@ -12,6 +12,7 @@ removes a file or section.
 | `app/build.gradle.kts` | Build of the app, versions of Android |
 | `app/src/main/AndroidManifest.xml` | Permissions, services and their processes |
 | `app/src/main/aidl/` | Interfaces between the processes |
+| `app/src/main/kotlin/net/tigr/bok/*.kt` | What the service and the screens share: texts of errors, the network below the VPN |
 | `app/src/main/kotlin/net/tigr/bok/core/` | Library interface, its results, requests and replies, routes, state of the connection. No Android classes |
 | `app/src/main/kotlin/net/tigr/bok/data/` | Networks, open requests, encrypted storage, the wish to be connected |
 | `app/src/main/kotlin/net/tigr/bok/vpn/` | VPN service, check, recovery, notifications, log |

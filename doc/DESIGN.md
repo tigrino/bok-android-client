@@ -365,7 +365,9 @@ The library has to know at once when the network below the VPN is another one, b
 connections to other devices can be useless then. If it learns that late or not at all, a connection
 can stand still for about 20 seconds.
 
-- **The network below** is `activeNetwork` of Android, if that is no VPN. Its addresses are those of its link properties, without the
+- **The network below** is `activeNetwork` of Android, if that is no VPN. Before Android 12 this is null for the VPN app itself while its VPN is connected and "Block
+  connections without VPN" is on. Then `bestNetwork` chooses among all networks with internet access that are no VPN, nearly as
+  Android itself does (section 12): one whose access was checked with success before others, and then Ethernet, WLAN, anything else, mobile data. Service and screens (section 7) use the same function. Its addresses are those of its link properties, without the
   link-local ones. While it has no others, it counts as no network.
 - **When the app looks:** every time Android reports that a network with internet access, other than a VPN, has appeared, has gone, has other link
   properties, is about to be given up for a better one, or that Android's check of its internet access has another result. The app looks at once and
@@ -393,6 +395,9 @@ thread that starts and ends nodes, so they wait during a start and follow direct
 class NetworkChanges {
     fun look(network: Long?, addresses: Collection<InetAddress>): Boolean   // true: call rebind. network is Network.networkHandle, null without one
 }
+enum class Medium { ETHERNET, WIFI, OTHER, MOBILE }                          // best first
+data class Candidate(val network: Long, val validated: Boolean, val medium: Medium)
+fun bestNetwork(candidates: List<Candidate>): Long?                          // null for an empty list. The first one of equals
 ```
 
 ### 5.5 End
@@ -855,6 +860,8 @@ Gaps:
   tunnel.
 - In a mobile network with IPv6 only, Android can add its translation for IPv4 a moment after the change. The app does not notice that, so a
   lighthouse with an IPv4 address only can be reached a little later.
+- Before Android 12 and with "Block connections without VPN", the app can only guess which network Android uses (section 5.4). It is wrong if the user
+  has chosen to use a WLAN without internet access although there is mobile data, or if there is a WLAN besides a connection through Bluetooth.
 - If the network changes and the same one is back before a start of the connection is finished, the app does not notice it.
 
 Remaining risks:
