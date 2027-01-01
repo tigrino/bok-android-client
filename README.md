@@ -1,5 +1,8 @@
 # Bok for Android
 
+> **Experimental code.** This branch notices a change of the network faster and is not part of any release. It also needs Android 12. Nothing of
+> it is planned to be published. The released app is on the branch `main`.
+
 <img src="doc/icon.svg" alt="Icon of Bok: a bright mesh in a dark cloud" width="128" align="right">
 
 An Android app for [Bok](https://github.com/tigrino/bok), a mesh VPN that does not look like

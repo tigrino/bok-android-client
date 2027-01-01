@@ -361,6 +361,9 @@ off, the network is shown as off at once.
 
 ### 5.4 Change of the network
 
+**Experimental, in no release.** It was tested in the emulator with Android 15 and 16, and partly with Android 12. The library up to 1.3.0 does not
+renew its connections when it is told about a change, so the pause of about 20 seconds to a device that was reached directly stays.
+
 The library has to know at once when the network below the VPN is another one, because its
 connections to other devices can be useless then. If it learns that late or not at all, a connection
 can stand still for about 20 seconds.
