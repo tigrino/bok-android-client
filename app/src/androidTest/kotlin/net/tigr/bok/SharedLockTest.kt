@@ -1,6 +1,7 @@
 package net.tigr.bok
 
 import android.content.Context
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.BufferedReader
@@ -19,6 +20,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,8 +76,12 @@ class SharedLockTest {
 
     private fun config(id: String = idA) = (NetworkStore(context).load(id) as? Loaded.Found)?.network?.config
 
-    /** Android itself starts its tools in this way. The classes come from the packages of the test and of the app. */
+    /**
+     * Android itself starts its tools in this way. The classes come from the packages of the test and of the app. Android 9 forbids it in
+     * an app and kills the process with SIGSYS, so these tests are skipped there.
+     */
     private fun child(vararg arguments: String): Pair<Process, BufferedReader> {
+        assumeTrue(Build.VERSION.SDK_INT != Build.VERSION_CODES.P)
         val builder = ProcessBuilder("/system/bin/app_process", "/system/bin", LockHolder::class.java.name, *arguments)
         builder.environment()["CLASSPATH"] = "${instrumentation.context.packageCodePath}:${context.packageCodePath}"
         val process = builder.redirectErrorStream(true).start()
