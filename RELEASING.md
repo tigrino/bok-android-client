@@ -29,7 +29,7 @@ the build gives an unsigned file, as it does for everybody else.
 1. **Bok.** Move the submodule to the release: `git -C bok checkout vX.Y.0`. Its commit must be public.
 2. **Version.** Change `versionCode` and `versionName` in `app/build.gradle.kts`. Both must stay literals, because F-Droid reads them from the text.
    `versionName` is the tag without `v`.
-3. **Texts.** Write `fastlane/metadata/android/en-US/changelogs/VERSIONCODE.txt`, at most 500 characters. Check the status in `README.md`.
+3. **Texts.** Write `fastlane/metadata/android/en-US/changelogs/VERSIONCODE.txt`, at most 500 characters. Public texts name no details of test devices or networks.
 4. **Tests.** Everything under Building and testing in `README.md` must pass, `test/device/run.py` with `--all --reboot`. The tests with
    the library need the output of `test/device/make-network` in `/data/local/tmp/bok-library-test`.
 5. **Commit** and push. Look at `git diff` for private details before.
